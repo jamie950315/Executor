@@ -32,6 +32,8 @@ Executor is a self-hosted, cross-platform MCP server that lets an authenticated 
 
 ## Current status
 
+- Pi5 Hub runs `48d4f4a` (based on the previous `e1ee2b2` Hub plus the Gemini OAuth fix), installed as `/home/jamie/.local/share/executor-hub-pilot/bin/executor-48d4f4a`. Its original override was reconstructed after a backup-directory permission error and is retained at `/home/jamie/.local/share/executor-hub-pilot/deployment-backups/gemini-oauth-48d4f4a/30-claude-mcp.conf`; restore it and reload/restart the service to roll back. Public DCR accepted the six account-bound Gemini callbacks, Claude and ChatGPT, and rejected a changed Google account. Three test client registrations remain because no deletion endpoint is available. The other device roles and credentials remain unchanged.
+
 - The canonical browser Dashboard URL is `https://dashboard.executor.0ruka.dev`.
   Both it and `beta-executor-dashboard.0ruka.dev` route to the same existing
   Worker, database and DeviceRelay namespace. Existing Access application IDs,
@@ -105,7 +107,7 @@ Executor is a self-hosted, cross-platform MCP server that lets an authenticated 
   Native CTPS Desktop tests also check exact absolute pixel mapping and invalid
   coordinates without sending input. Configuration and secret-store hashes match.
   Hub/MCP and Desktop/Dispatcher regression and race tests, vet, native Mac builds
-  and six-platform CLI cross-builds pass. Preserve the current mixed deployment:
+  and six-platform CLI cross-builds pass. Preserve the current mixed deployment, except for the later Gemini Hub update above:
   Pi5 Hub `e1ee2b2`, Mac Desktop `66b3954`, Windows Desktop `73f91b8`, other roles
   unchanged. Config, credentials and OAuth grants are retained. The Mac plist
   backup is in its new bundle's `rollback` directory; the Pi5 override backup is under
