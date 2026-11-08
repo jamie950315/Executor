@@ -52,6 +52,16 @@ func (h *oauthHandler) authenticateTokenClient(ctx context.Context, values url.V
 	clientID := values.Get("client_id")
 	assertion := values.Get("client_assertion")
 	if assertion == "" {
+		client, ok := h.core.Client(clientID)
+		if ok && client.TokenEndpointAuthMethod == "client_secret_post" {
+			if !h.core.ValidateClientSecret(clientID, values.Get("client_secret")) {
+				return "", errors.New("invalid client credentials")
+			}
+			return clientID, nil
+		}
+		if values.Get("client_secret") != "" {
+			return "", errors.New("unexpected client secret")
+		}
 		if clientID == "" {
 			return "", errors.New("client_id is required")
 		}
@@ -59,6 +69,9 @@ func (h *oauthHandler) authenticateTokenClient(ctx context.Context, values url.V
 			return "", err
 		}
 		return clientID, nil
+	}
+	if values.Get("client_secret") != "" {
+		return "", errors.New("multiple client authentication methods")
 	}
 	if values.Get("client_assertion_type") != privateKeyJWTAssertionType {
 		return "", errors.New("unsupported client_assertion_type")

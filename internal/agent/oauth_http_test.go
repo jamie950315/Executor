@@ -55,6 +55,93 @@ func TestOAuthHTTPClaudeRegistrationAuthorizationAndToken(t *testing.T) {
 	testOAuthHTTPFlow(t, "", "Claude", "https://claude.ai/api/mcp/auth_callback")
 }
 
+func TestGeminiOAuthFlow(t *testing.T) {
+	callbacks := []string{}
+	for _, kind := range []string{"r", "a"} {
+		for _, host := range []string{"oauth-redirect.googleusercontent.com", "oauth-redirect-sandbox.googleusercontent.com", "oauth-redirect-test.googleusercontent.com"} {
+			callbacks = append(callbacks, "https://"+host+"/"+kind+"/user_bound_custom-mcp-111762142938447052721-executor_0ruka_dev")
+		}
+	}
+	for _, callback := range callbacks {
+		if !trustedDCRRedirect(callback) {
+			t.Errorf("rejected %s", callback)
+		}
+	}
+	for _, callback := range []string{strings.Replace(callbacks[0], "111762142938447052721", "111762142938447052722", 1), callbacks[0] + "x", callbacks[0] + "?x=1", callbacks[0] + "#x", strings.Replace(callbacks[0], ".com/", ".com:443/", 1), strings.Replace(callbacks[0], "oauth-redirect.", "other.", 1), strings.Replace(callbacks[0], "/r/", "/b/", 1)} {
+		if trustedDCRRedirect(callback) {
+			t.Errorf("accepted %s", callback)
+		}
+	}
+	core := testOAuthCore(t)
+	path := filepath.Join(t.TempDir(), "state")
+	h := NewOAuthHandler(core, "https://executor.example.com", func(string) bool { return true }, WithOAuthStatePath(path))
+	body, _ := json.Marshal(map[string]any{"client_name": "Google", "redirect_uris": callbacks, "grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"}, "token_endpoint_auth_method": "client_secret_post"})
+	reg := httptest.NewRecorder()
+	h.ServeHTTP(reg, httptest.NewRequest("POST", "/oauth/register", strings.NewReader(string(body))))
+	if reg.Code != 201 {
+		t.Fatalf("register status=%d body=%s", reg.Code, reg.Body.String())
+	}
+	var client struct {
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	}
+	if err := json.Unmarshal(reg.Body.Bytes(), &client); err != nil || client.ClientSecret == "" {
+		t.Fatal("missing issued secret")
+	}
+	state, _ := os.ReadFile(path)
+	if strings.Contains(string(state), client.ClientSecret) {
+		t.Fatal("secret persisted in plaintext")
+	}
+	verifier := strings.Repeat("v", 48)
+	sum := sha256.Sum256([]byte(verifier))
+	v := url.Values{"response_type": {"code"}, "client_id": {client.ClientID}, "redirect_uri": {callbacks[0]}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}
+	page := httptest.NewRecorder()
+	h.ServeHTTP(page, httptest.NewRequest("GET", "/oauth/authorize?"+v.Encode(), nil))
+	if page.Code != 200 || !strings.Contains(page.Header().Get("Content-Security-Policy"), "form-action 'self' https://oauth-redirect.googleusercontent.com;") {
+		t.Fatalf("page status=%d CSP=%s", page.Code, page.Header().Get("Content-Security-Policy"))
+	}
+	v.Set("recovery_key", "key")
+	req := httptest.NewRequest("POST", "/oauth/authorize", strings.NewReader(v.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	auth := httptest.NewRecorder()
+	h.ServeHTTP(auth, req)
+	if auth.Code != 303 {
+		t.Fatalf("authorize %d %s", auth.Code, auth.Body.String())
+	}
+	redirect, _ := url.Parse(auth.Header().Get("Location"))
+	token := url.Values{"grant_type": {"authorization_code"}, "client_id": {client.ClientID}, "client_secret": {client.ClientSecret}, "code": {redirect.Query().Get("code")}, "redirect_uri": {callbacks[0]}, "code_verifier": {verifier}}
+	call := func(v url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/oauth/token", strings.NewReader(v.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		return res
+	}
+	token.Set("client_secret", "wrong")
+	if res := call(token); res.Code != 401 {
+		t.Fatalf("bad secret status=%d", res.Code)
+	}
+	token.Set("client_secret", client.ClientSecret)
+	res := call(token)
+	if res.Code != 200 {
+		t.Fatalf("token status=%d body=%s", res.Code, res.Body.String())
+	}
+	var tokens oauth.TokenSet
+	json.Unmarshal(res.Body.Bytes(), &tokens)
+	if _, err := core.VerifyAccessToken(tokens.AccessToken, oauth.VerifyOptions{Audience: "https://executor.example.com", Scope: "executor.full"}); err != nil {
+		t.Fatal(err)
+	}
+	restored := testOAuthCore(t)
+	if err := restored.LoadState(path); err != nil {
+		t.Fatal(err)
+	}
+	h = NewOAuthHandler(restored, "https://executor.example.com", nil, WithOAuthStatePath(path))
+	res = call(url.Values{"grant_type": {"refresh_token"}, "client_id": {client.ClientID}, "client_secret": {client.ClientSecret}, "refresh_token": {tokens.RefreshToken}})
+	if res.Code != 200 {
+		t.Fatalf("refresh status=%d body=%s", res.Code, res.Body.String())
+	}
+}
+
 func testOAuthHTTPFlow(t *testing.T, transportResource, clientName, callback string) {
 	t.Helper()
 	core := testOAuthCore(t)

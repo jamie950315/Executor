@@ -138,7 +138,7 @@ func (h *oauthHandler) register(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, redirectURI := range request.RedirectURIs {
 		if !trustedDCRRedirect(redirectURI) {
-			writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "redirect must use chatgpt.com, the Claude MCP callback, or a loopback host")
+			writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "redirect must use chatgpt.com, an approved Claude or Gemini callback, or a loopback host")
 			return
 		}
 	}
@@ -194,7 +194,16 @@ func (h *oauthHandler) authorizePage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const geminiAccountBoundCallbackSuffix = "user_bound_custom-mcp-111762142938447052721-executor_0ruka_dev"
+
 func trustedDCRRedirect(raw string) bool {
+	for _, host := range []string{"oauth-redirect.googleusercontent.com", "oauth-redirect-sandbox.googleusercontent.com", "oauth-redirect-test.googleusercontent.com"} {
+		for _, kind := range []string{"r", "a"} {
+			if raw == "https://"+host+"/"+kind+"/"+geminiAccountBoundCallbackSuffix {
+				return true
+			}
+		}
+	}
 	// Hosted Claude uses this exact callback; do not trust other Claude paths,
 	// subdomains, ports, or query strings.
 	if raw == "https://claude.ai/api/mcp/auth_callback" {
@@ -388,6 +397,9 @@ func (h *oauthHandler) recordOAuthEvent(event OAuthEvent) {
 }
 
 func tokenAuthMethod(values url.Values) string {
+	if values.Get("client_secret") != "" {
+		return "client_secret_post"
+	}
 	if values.Get("client_assertion") != "" {
 		return "private_key_jwt"
 	}

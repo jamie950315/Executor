@@ -52,6 +52,7 @@ type Core struct {
 	now func() time.Time
 
 	mu            sync.Mutex
+	clientSecrets map[string]string
 	clients       map[string]ClientRegistration
 	codes         map[string]authorizationCodeRecord
 	refreshTokens map[string]refreshTokenRecord
@@ -104,6 +105,7 @@ type ClientValidationRequest struct {
 
 type ClientRegistration struct {
 	ClientID                string   `json:"client_id"`
+	ClientSecret            string   `json:"client_secret,omitempty"`
 	ClientName              string   `json:"client_name"`
 	RedirectURIs            []string `json:"redirect_uris"`
 	Scope                   string   `json:"scope,omitempty"`
@@ -203,6 +205,7 @@ type jwtClaims struct {
 
 type persistenceState struct {
 	Generation    uint64                            `json:"generation"`
+	ClientSecrets map[string]string                 `json:"client_secret_hashes,omitempty"`
 	Clients       map[string]ClientRegistration     `json:"clients"`
 	Codes         map[string]persistedCodeRecord    `json:"codes"`
 	RefreshTokens map[string]persistedRefreshRecord `json:"refresh_tokens"`
@@ -262,6 +265,7 @@ func NewCore(config Config) (*Core, error) {
 		signingKey:           append([]byte(nil), config.SigningKey...),
 		now:                  now,
 		clients:              make(map[string]ClientRegistration),
+		clientSecrets:        make(map[string]string),
 		codes:                make(map[string]authorizationCodeRecord),
 		refreshTokens:        make(map[string]refreshTokenRecord),
 	}, nil
@@ -277,7 +281,7 @@ func (c *Core) AuthorizationServerMetadata() AuthorizationServerMetadata {
 		ResponseTypesSupported:            []string{"code"},
 		GrantTypesSupported:               []string{"authorization_code", "refresh_token"},
 		CodeChallengeMethodsSupported:     []string{"S256"},
-		TokenEndpointAuthMethods:          []string{"none", "private_key_jwt"},
+		TokenEndpointAuthMethods:          []string{"none", "private_key_jwt", "client_secret_post"},
 		TokenEndpointAuthSigningAlgs:      []string{"RS256"},
 		ScopesSupported:                   []string{"executor.full"},
 	}
@@ -296,8 +300,8 @@ func (c *Core) RegisterClient(request DynamicClientRegistrationRequest) (ClientR
 	if err := validateRedirectURIs(request.RedirectURIs); err != nil {
 		return ClientRegistration{}, err
 	}
-	if request.TokenEndpointAuthMethod != "" && request.TokenEndpointAuthMethod != "none" {
-		return ClientRegistration{}, errors.New("only token_endpoint_auth_method none is supported")
+	if request.TokenEndpointAuthMethod != "" && request.TokenEndpointAuthMethod != "none" && request.TokenEndpointAuthMethod != "client_secret_post" {
+		return ClientRegistration{}, errors.New("unsupported token_endpoint_auth_method")
 	}
 	if !supportedValues(request.GrantTypes, "authorization_code", "refresh_token") {
 		return ClientRegistration{}, errors.New("unsupported grant_types")
@@ -308,6 +312,9 @@ func (c *Core) RegisterClient(request DynamicClientRegistrationRequest) (ClientR
 	scopes := append([]string(nil), request.Scopes...)
 	scopes = append(scopes, strings.Fields(request.Scope)...)
 	scopes = dedupeScopes(scopes)
+	if len(scopes) == 0 && request.TokenEndpointAuthMethod == "client_secret_post" {
+		scopes = []string{"executor.full"}
+	}
 
 	client := ClientRegistration{
 		ClientID:                randomID("client"),
@@ -321,7 +328,15 @@ func (c *Core) RegisterClient(request DynamicClientRegistrationRequest) (ClientR
 	}
 
 	c.mu.Lock()
-	c.clients[client.ClientID] = client
+	if request.TokenEndpointAuthMethod == "client_secret_post" {
+		client.TokenEndpointAuthMethod = "client_secret_post"
+		client.ClientSecret = randomID("") + randomID("")
+		hash := sha256.Sum256([]byte(client.ClientSecret))
+		c.clientSecrets[client.ClientID] = hex.EncodeToString(hash[:])
+	}
+	stored := client
+	stored.ClientSecret = ""
+	c.clients[client.ClientID] = stored
 	c.mu.Unlock()
 
 	return client, nil
@@ -382,6 +397,15 @@ func (c *Core) ValidateClient(request ClientValidationRequest) error {
 
 func (c *Core) Client(clientID string) (ClientRegistration, bool) {
 	return c.lookupClient(clientID)
+}
+
+func (c *Core) ValidateClientSecret(clientID, secret string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	client, ok := c.clients[clientID]
+	expected := c.clientSecrets[clientID]
+	hash := sha256.Sum256([]byte(secret))
+	return ok && client.TokenEndpointAuthMethod == "client_secret_post" && expected != "" && hmac.Equal([]byte(expected), []byte(hex.EncodeToString(hash[:])))
 }
 
 func (c *Core) Authorize(request AuthorizeRequest) (AuthorizationCodeGrant, error) {
@@ -632,6 +656,10 @@ func (c *Core) LoadState(path string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.clientSecrets = state.ClientSecrets
+	if c.clientSecrets == nil {
+		c.clientSecrets = make(map[string]string)
+	}
 	c.generation = state.Generation
 	c.clients = make(map[string]ClientRegistration, len(state.Clients))
 	for key, value := range state.Clients {
@@ -933,9 +961,13 @@ func (c *Core) snapshotState() persistenceState {
 
 	state := persistenceState{
 		Generation:    c.generation,
+		ClientSecrets: make(map[string]string, len(c.clientSecrets)),
 		Clients:       make(map[string]ClientRegistration, len(c.clients)),
 		Codes:         make(map[string]persistedCodeRecord, len(c.codes)),
 		RefreshTokens: make(map[string]persistedRefreshRecord, len(c.refreshTokens)),
+	}
+	for key, value := range c.clientSecrets {
+		state.ClientSecrets[key] = value
 	}
 	for key, value := range c.clients {
 		value.RedirectURIs = append([]string(nil), value.RedirectURIs...)
