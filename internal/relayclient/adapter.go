@@ -3,15 +3,14 @@ package relayclient
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -75,9 +74,9 @@ type Adapter struct {
 }
 
 type authorizationWire struct {
-	Grant         string `json:"grant"`
 	AccessSubject string `json:"access_subject"`
-	BrowserID     string `json:"browser_id"`
+	BrowserID     string `json:"browser_id,omitempty"`
+	Grant         string `json:"grant,omitempty"`
 }
 
 type callArgumentsWire struct {
@@ -136,11 +135,14 @@ func (a *Adapter) HandleRequest(ctx context.Context, requestID, method string, a
 	if method == "hub.call" {
 		return a.handleHubRequest(ctx, requestID, arguments)
 	}
+	if method == "hub.renew" {
+		return a.handleHubRenew(ctx, arguments)
+	}
 	call, err := a.verifyCall(arguments)
 	if err != nil {
 		return HandleResult{}, err
 	}
-	actor := actorHash(call.authorization.AccessSubject, call.authorization.BrowserID)
+	actor := actorHash(call.authorization.AccessSubject, call.browserScope())
 	auditedMethod := method
 	if _, hostMethod := hostToolMethods[method]; !hostMethod {
 		if _, lifecycleMethod := lifecycleMethods[method]; !lifecycleMethod {
@@ -159,7 +161,7 @@ func (a *Adapter) HandleRequest(ctx context.Context, requestID, method string, a
 		}
 		dispatcher := a.dispatcherFor(call.config, call.values)
 		result, dispatchErr := dispatcher.Dispatch(ctx, mcp.ToolCall{
-			SessionID: stableSessionID(call.authorization.AccessSubject, call.authorization.BrowserID),
+			SessionID: stableSessionID(call.authorization.AccessSubject, call.browserScope()),
 			Name:      method, Arguments: input,
 		})
 		if dispatchErr != nil {
@@ -181,65 +183,35 @@ func (a *Adapter) HandleRequest(ctx context.Context, requestID, method string, a
 	return a.handleLifecycle(ctx, requestID, method, call, actor)
 }
 
-func (a *Adapter) HandleRecoveryUnlock(ctx context.Context, requestID string, payload relay.RecoveryUnlockPayload) (HandleResult, error) {
-	if ctx == nil || requestID == "" {
-		return HandleResult{}, ErrRequestInvalid
+func (c verifiedCall) browserScope() string {
+	if c.authorization.BrowserID != "" {
+		return c.authorization.BrowserID
 	}
-	cfg, values, identity, err := a.loadCurrent()
-	if err != nil {
-		return HandleResult{}, ErrRequestUnauthorized
+	return "access"
+}
+
+func validAccessSubject(value string) bool {
+	if strings.TrimSpace(value) == "" || len(value) > 512 {
+		return false
 	}
-	contextValue := relay.RecoveryContext{
-		DeviceID: cfg.UnifiedDashboard.DeviceID, AccessSubject: payload.Envelope.AccessSubject,
-		BrowserID: payload.Envelope.BrowserID, Generation: values.Generation,
+	for _, r := range value {
+		if r <= 31 || r == 127 {
+			return false
+		}
 	}
-	actor := actorHash(contextValue.AccessSubject, contextValue.BrowserID)
-	if disabled(filepath.Join(cfg.StateDir, "disabled")) {
-		a.appendAudit(cfg, actor, "device.unlock", "disabled")
-		return HandleResult{}, ErrExecutorDisabled
-	}
-	if payload.Envelope.DeviceID != contextValue.DeviceID || payload.Envelope.Generation != contextValue.Generation ||
-		relay.VerifyRecoveryEnvelope(identity, payload.Envelope, contextValue, values.VerifyRecoveryKey) != nil {
-		a.appendAudit(cfg, actor, "device.unlock", "rejected")
-		return HandleResult{}, ErrRequestUnauthorized
-	}
-	jtiBytes := make([]byte, 32)
-	if _, err := rand.Read(jtiBytes); err != nil {
-		return HandleResult{}, errors.New("grant generation failed")
-	}
-	now := a.now().UTC()
-	grant, err := relay.SignDeviceGrant(identity, relay.GrantClaims{
-		Version: relay.ProtocolVersion, DeviceID: contextValue.DeviceID, AccessSubject: contextValue.AccessSubject,
-		BrowserID: contextValue.BrowserID, Generation: contextValue.Generation, IssuedAt: now.Unix(),
-		ExpiresAt: now.Add(relay.MaxGrantLifetime).Unix(), JTI: base64.RawURLEncoding.EncodeToString(jtiBytes),
-	})
-	clear(jtiBytes)
-	if err != nil {
-		return HandleResult{}, errors.New("grant generation failed")
-	}
-	encoded, _ := json.Marshal(struct {
-		Grant string `json:"grant"`
-	}{Grant: grant})
-	a.appendAudit(cfg, actor, "device.unlock", "succeeded")
-	return HandleResult{Payload: encoded}, nil
+	return true
 }
 
 func (a *Adapter) verifyCall(arguments json.RawMessage) (verifiedCall, error) {
 	var wire callArgumentsWire
-	if err := decodeStrictJSON(arguments, &wire); err != nil || wire.Authorization.Grant == "" ||
-		wire.Authorization.AccessSubject == "" || wire.Authorization.BrowserID == "" || len(wire.Input) == 0 {
+	if err := decodeStrictJSON(arguments, &wire); err != nil || !validAccessSubject(wire.Authorization.AccessSubject) || len(wire.Input) == 0 {
 		return verifiedCall{}, ErrRequestUnauthorized
 	}
-	cfg, values, identity, err := a.loadCurrent()
-	if err != nil {
+	if wire.Authorization.BrowserID != "" && len(wire.Authorization.BrowserID) > 256 {
 		return verifiedCall{}, ErrRequestUnauthorized
 	}
-	_, err = relay.VerifyDeviceGrant(identity.PublicJWK(), wire.Authorization.Grant, relay.GrantExpectation{
-		DeviceID: cfg.UnifiedDashboard.DeviceID, AccessSubject: wire.Authorization.AccessSubject,
-		BrowserID: wire.Authorization.BrowserID, Generation: values.Generation, Now: a.now(),
-	})
+	cfg, values, _, err := a.loadCurrent()
 	if err != nil {
-		a.appendAudit(cfg, actorHash(wire.Authorization.AccessSubject, wire.Authorization.BrowserID), "device.authorize", "rejected")
 		return verifiedCall{}, ErrRequestUnauthorized
 	}
 	return verifiedCall{config: cfg, values: values, authorization: wire.Authorization, input: wire.Input}, nil
@@ -290,7 +262,7 @@ func (a *Adapter) handleLifecycle(ctx context.Context, requestID, method string,
 			return HandleResult{}, ErrRequestInvalid
 		}
 		result, err := a.dispatcherFor(call.config, call.values).Dispatch(ctx, mcp.ToolCall{
-			SessionID: stableSessionID(call.authorization.AccessSubject, call.authorization.BrowserID),
+			SessionID: stableSessionID(call.authorization.AccessSubject, call.browserScope()),
 			Name:      "device_permissions", Arguments: input,
 		})
 		if err != nil {
@@ -315,15 +287,11 @@ func (a *Adapter) handleLifecycle(ctx context.Context, requestID, method string,
 }
 
 func (a *Adapter) revalidateCall(call verifiedCall) (verifiedCall, error) {
-	cfg, values, identity, err := a.loadCurrent()
-	if err != nil {
+	if !validAccessSubject(call.authorization.AccessSubject) {
 		return verifiedCall{}, ErrRequestUnauthorized
 	}
-	_, err = relay.VerifyDeviceGrant(identity.PublicJWK(), call.authorization.Grant, relay.GrantExpectation{
-		DeviceID: cfg.UnifiedDashboard.DeviceID, AccessSubject: call.authorization.AccessSubject,
-		BrowserID: call.authorization.BrowserID, Generation: values.Generation, Now: a.now(),
-	})
-	if err != nil {
+	cfg, values, _, err := a.loadCurrent()
+	if err != nil || values.Generation != call.values.Generation {
 		return verifiedCall{}, ErrRequestUnauthorized
 	}
 	call.config = cfg
@@ -387,7 +355,7 @@ func (a *Adapter) handleSensitiveLifecycle(ctx context.Context, requestID, metho
 	}
 	envelope, err := relay.SealSensitiveResultEnvelope(browserKey, relay.SensitiveResultContext{
 		DeviceID: currentCfg.UnifiedDashboard.DeviceID, AccessSubject: call.authorization.AccessSubject,
-		BrowserID: call.authorization.BrowserID, Generation: currentValues.Generation,
+		BrowserID: call.browserScope(), Generation: currentValues.Generation,
 		RequestID: requestID, Method: method,
 	}, plaintext)
 	clear(plaintext)

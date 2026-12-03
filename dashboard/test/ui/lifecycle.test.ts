@@ -15,7 +15,7 @@ describe("sensitive lifecycle cancellation", () => {
         mcp_url: "https://device.example/mcp", public_jwk: { kty: "EC", crv: "P-256", x: vectors.device_public_key.x, y: vectors.device_public_key.y },
         generation: 7, state: "online", created_at: 1, updated_at: 1, last_seen_at: 1,
       },
-      { access_subject: "access-1", browser_id: "browser-1" },
+      { access_subject: "access-1" },
       call,
       controller.signal,
     );

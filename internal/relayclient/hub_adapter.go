@@ -20,6 +20,8 @@ type HubApproval struct {
 	PublicKey         relay.PublicKeyJWK `json:"public_key"`
 	DelegationVersion uint64             `json:"delegation_version"`
 	Enabled           bool               `json:"enabled"`
+	ExpiresAt         int64              `json:"expires_at,omitempty"`
+	LastUsedAt        int64              `json:"last_used_at,omitempty"`
 }
 type HubApprovalFile struct {
 	Version  uint16        `json:"version"`
@@ -125,14 +127,19 @@ func (a *Adapter) handleHubRequest(ctx context.Context, requestID string, raw js
 		return HandleResult{}, ErrRequestUnauthorized
 	}
 	defer replay.Close()
-	expected := relay.HubGrantExpectation{DeviceID: cfg.UnifiedDashboard.DeviceID, HubID: approved.HubID, HubKeyID: keyID, Generation: values.Generation, DelegationVersion: approved.DelegationVersion, Now: a.now()}
+	now := a.now()
+	if approved.ExpiresAt > 0 && approved.ExpiresAt <= now.Unix() {
+		a.appendAudit(cfg, actor, "hub.authorize", "rejected")
+		return HandleResult{}, ErrRequestUnauthorized
+	}
+	expected := relay.HubGrantExpectation{DeviceID: cfg.UnifiedDashboard.DeviceID, HubID: approved.HubID, HubKeyID: keyID, Generation: values.Generation, DelegationVersion: approved.DelegationVersion, Now: now}
 	if relay.VerifyHubRequest(identity.PublicJWK(), approved.PublicKey, expected, signed, replay) != nil {
 		a.appendAudit(cfg, actor, "hub.authorize", "rejected")
 		return HandleResult{}, ErrRequestUnauthorized
 	}
 	// Recheck mutable local authorization after waiting for replay persistence.
 	fresh, err := readHubApproval(cfg.StateDir, cfg.UnifiedDashboard.DeviceID, approved.HubID)
-	if err != nil || fresh != approved {
+	if err != nil || fresh.HubID != approved.HubID || fresh.PublicKey != approved.PublicKey || fresh.DelegationVersion != approved.DelegationVersion || !fresh.Enabled {
 		return HandleResult{}, ErrRequestUnauthorized
 	}
 	currentCfg, currentValues, currentIdentity, err := a.loadCurrent()

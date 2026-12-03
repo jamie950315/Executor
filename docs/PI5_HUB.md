@@ -218,11 +218,17 @@ requests by default; browser grants cannot reach this execution path. Tests
 verify approved execution, revocation, disabled-device rejection and rejection
 of replay after rebuilding the adapter. Owner-facing approval issuance is still
 implemented at the device relay layer as `hub.delegate` and `hub.revoke`.
-These owner actions use the existing unlocked browser grant, revalidate it while
-holding the delegation-state lock, and increment a persistent delegation
-revision. Delegation signs a Hub-key-bound certificate; revocation disables the
-local approval immediately. Device approval state contains public keys/revisions
-only, not recovery keys or grants. Atomic writes preserve Unix ownership and use
+These owner actions require a Cloudflare Access-verified owner identity from the
+Dashboard Worker, revalidate the current device generation while holding the
+delegation-state lock, and increment a persistent delegation revision.
+Delegation signs a Hub-key-bound certificate with a 90-day sliding lifetime;
+successful Hub tool calls trigger an internal `hub.renew` when fewer than 89 days
+remain, re-signing a fresh 90-day grant at the same `delegation_version` while
+updating `hub-delegations.json` and D1 `hub_devices` (`grant`, `expires_at`,
+`last_used_at`) monotonically. Expired (>90 days unused), revoked, disabled, or
+superseded-generation grants cannot be renewed. Revocation disables the local
+approval immediately. Device approval state contains public keys, revisions, and
+optional expiry/usage timestamps only, never recovery keys or grants. Atomic writes preserve Unix ownership and use
 Windows write-through replacement. The Worker now prepares these actions from
 the registered Hub public key, not a browser-supplied replacement key, and
 validates the device certificate before updating the registry. Revocation leaves
@@ -315,12 +321,13 @@ production deployment defaults.
 
 The fleet page now has a collapsed **Manage Pi5 Hub** panel using the existing
 Dashboard design. It supports public-identity registration, Hub disable, and
-authorization/revocation for unlocked online devices. Mutations require a
-separate confirmation step; device generation changes invalidate a pending
-confirmation. Private-key registration JSON is rejected before transmission.
-Read failures and unconfirmed mutations do not trigger automatic operation
-retries. Unlocking for Hub management returns to the fleet rather than opening
-an unrelated device workspace.
+authorization/revocation/one-click re-enable for online devices directly under
+Cloudflare Access (no per-device browser unlock or Recovery Key). Expired
+delegations (90 days unused) are shown as `Locked (expired)` and can be
+re-enabled in one click plus confirmation. Mutations require a separate
+confirmation step; device generation changes invalidate a pending confirmation.
+Private-key registration JSON is rejected before transmission. Read failures and
+unconfirmed mutations do not trigger automatic operation retries.
 
 Component tests cover confirmation, generation changes, private-key rejection
 and no-retry errors. A local browser fixture verified confirmation/cancellation,

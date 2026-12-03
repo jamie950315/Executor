@@ -44,8 +44,8 @@ it.each(["response","chunks","wrong-id","truncated","failure","wrong-failure-id"
   const publicKey = await exportJWK(keys.publicKey);
   const now = Date.now(), seconds = Math.floor(now / 1000);
   await env.DB.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind("mac", "Mac", "darwin", "arm64", "test", "https://unused.example/mcp", JSON.stringify(publicKey), 1, "online", now, now, now).run();
-  await env.DB.prepare("INSERT INTO hub_devices (hub_id,device_id,device_generation,delegation_version,expires_at) VALUES (?, ?, ?, ?, ?)").bind("pi5", "mac", 1, 2, now + 3600000).run();
-  const grant = await new SignJWT({ version: 1, device_id: "mac", hub_id: "pi5", hub_key_id: "a".repeat(64), generation: 1, delegation_version: 2, issued_at: seconds, expires_at: seconds + 3600, jti: "fixture" })
+  await env.DB.prepare("INSERT INTO hub_devices (hub_id,device_id,device_generation,delegation_version,expires_at) VALUES (?, ?, ?, ?, ?)").bind("pi5", "mac", 1, 2, now + 90 * 86400 * 1000).run();
+  const grant = await new SignJWT({ version: 1, device_id: "mac", hub_id: "pi5", hub_key_id: "a".repeat(64), generation: 1, delegation_version: 2, issued_at: seconds, expires_at: seconds + 90 * 86400, jti: "fixture" })
     .setProtectedHeader({ alg: "ES256", typ: "executor-hub-grant+jwt", version: 1 }).sign(keys.privateKey);
   await env.DB.prepare("UPDATE hub_devices SET grant=? WHERE hub_id=? AND device_id=?").bind(grant, "pi5", "mac").run();
   const delegationResponse = await SELF.fetch(origin + "/api/hub/devices/mac/delegation", { headers: { authorization: "Bearer " + token } });
@@ -86,4 +86,61 @@ it.each(["response","chunks","wrong-id","truncated","failure","wrong-failure-id"
   await env.DB.prepare("UPDATE hub_devices SET delegation_version=3 WHERE hub_id=? AND device_id=?").bind("pi5", "mac").run();
   expect((await handleHubRoute(request(), fixtureEnv)).status).toBe(403);
   expect(calls).toBe(1);
+});
+
+it("accepts 90-day Hub grants, sliding-renews when under 89 days remain, and rejects expired grants", async () => {
+  const keys = await generateKeyPair("ES256", { extractable: true });
+  const publicKey = await exportJWK(keys.publicKey);
+  const now = Date.now(), seconds = Math.floor(now / 1000);
+  const ninetyDaysSec = 90 * 86400;
+  await env.DB.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind("mac", "Mac", "darwin", "arm64", "test", "", JSON.stringify(publicKey), 1, "online", now, now, now).run();
+
+  // Grant issued 10 days ago, expires in 80 days (< 89d threshold) -> should trigger hub.renew after successful hub.call.
+  const issuedOld = seconds - 10 * 86400;
+  const expiresOld = issuedOld + ninetyDaysSec;
+  const oldGrant = await new SignJWT({ version: 1, device_id: "mac", hub_id: "pi5", hub_key_id: "a".repeat(64), generation: 1, delegation_version: 1, issued_at: issuedOld, expires_at: expiresOld, jti: "old-jti" })
+    .setProtectedHeader({ alg: "ES256", typ: "executor-hub-grant+jwt", version: 1 }).sign(keys.privateKey);
+  const renewedExpires = seconds + ninetyDaysSec;
+  const renewedGrant = await new SignJWT({ version: 1, device_id: "mac", hub_id: "pi5", hub_key_id: "a".repeat(64), generation: 1, delegation_version: 1, issued_at: seconds, expires_at: renewedExpires, jti: "renewed-jti" })
+    .setProtectedHeader({ alg: "ES256", typ: "executor-hub-grant+jwt", version: 1 }).sign(keys.privateKey);
+
+  await env.DB.prepare("INSERT INTO hub_devices (hub_id,device_id,device_generation,delegation_version,expires_at,grant) VALUES (?, ?, ?, ?, ?, ?)").bind("pi5", "mac", 1, 1, expiresOld * 1000, oldGrant).run();
+
+  const seenMethods: string[] = [];
+  const fixtureEnv = { ...env, DEVICE_RELAY: { getByName(id: string) {
+    expect(id).toBe("mac");
+    return {
+      relayStream(envelope: { payload: { request_id: string; method: string; arguments: unknown } }) {
+        seenMethods.push(envelope.payload.method);
+        const result = envelope.payload.method === "hub.renew"
+          ? { hub_id: "pi5", device_id: "mac", generation: 1, delegation_version: 1, grant: renewedGrant, expires_at: renewedExpires }
+          : { ok: true };
+        const wire = canonicalEnvelope(makeEnvelope("response", crypto.randomUUID(), { request_id: envelope.payload.request_id, result })) + "\n";
+        return { ok: true, stream: new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode(wire)); c.close(); } }) };
+      },
+    };
+  } } } as unknown as Env;
+
+  const proof = { request: { version: 1, device_id: "mac", hub_id: "pi5", caller_id: "caller", request_id: "req-slide-1", method: "device_status", input: "e30=", grant: oldGrant, issued_at: seconds, expires_at: seconds + 60, nonce: "nonce-slide-1" }, signature: "a".repeat(86) };
+  const res = await handleHubRoute(new Request(origin + "/api/hub/devices/mac/call", { method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" }, body: JSON.stringify(proof) }), fixtureEnv);
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ ok: true });
+  expect(seenMethods).toEqual(["hub.call", "hub.renew"]);
+
+  const row = await env.DB.prepare("SELECT grant, expires_at, last_used_at FROM hub_devices WHERE hub_id=? AND device_id=?").bind("pi5", "mac").first<{ grant: string; expires_at: number; last_used_at: number | null }>();
+  expect(row?.grant).toBe(renewedGrant);
+  expect(row?.expires_at).toBe(renewedExpires * 1000);
+  expect(row?.last_used_at).toBeGreaterThanOrEqual(now);
+
+  // Subsequent call right away (90d remaining >= 89d) should NOT call hub.renew again.
+  seenMethods.length = 0;
+  const proof2 = { request: { version: 1, device_id: "mac", hub_id: "pi5", caller_id: "caller", request_id: "req-slide-2", method: "device_status", input: "e30=", grant: renewedGrant, issued_at: seconds, expires_at: seconds + 60, nonce: "nonce-slide-2" }, signature: "a".repeat(86) };
+  const res2 = await handleHubRoute(new Request(origin + "/api/hub/devices/mac/call", { method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" }, body: JSON.stringify(proof2) }), fixtureEnv);
+  expect(res2.status).toBe(200);
+  expect(seenMethods).toEqual(["hub.call"]);
+
+  // Expired (>90d unused) delegation is rejected with 403.
+  await env.DB.prepare("UPDATE hub_devices SET expires_at=? WHERE hub_id=? AND device_id=?").bind(now - 1000, "pi5", "mac").run();
+  const resExpired = await handleHubRoute(new Request(origin + "/api/hub/devices/mac/call", { method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" }, body: JSON.stringify(proof2) }), fixtureEnv);
+  expect(resExpired.status).toBe(403);
 });

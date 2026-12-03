@@ -80,14 +80,14 @@ h1, h2, h3 { font-family: var(--archivo); font-stretch: condensed; }
 .device-grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px; padding-top: 24px; }
 .device-card { grid-column: span 6; min-height: 330px; position: relative; display: grid; grid-template-rows: auto 1fr auto; gap: 28px; padding: 26px; border: 1px solid var(--line); background: linear-gradient(135deg, rgba(232,226,213,.035), transparent 42%), rgba(13,14,12,.94); overflow: hidden; }
 .device-card::after { content: ""; position: absolute; right: -32px; bottom: -44px; width: 135px; height: 135px; border: 1px solid var(--line-soft); transform: rotate(45deg); }
-.device-card.state-unlocked { border-top: 4px solid var(--acid); }
+.device-card.state-online { border-top: 4px solid var(--acid); }
 .device-card.state-killed, .device-card.state-needs_attention { border-top: 4px solid var(--vermilion); }
 .device-card.state-offline { filter: saturate(.35); }
 .device-card header, .device-card footer, .panel-heading, .action-queue header { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
 .device-card h2 { margin: 0; max-width: 530px; font-size: clamp(30px, 4vw, 54px); line-height: .9; letter-spacing: -.045em; text-transform: uppercase; }
 .card-index { position: absolute; top: 18px; right: 18px; z-index: 0; color: rgba(232,226,213,.055); font: 900 92px/.8 var(--archivo); }
 .state-chip { position: relative; z-index: 1; display: inline-flex; align-items: center; min-height: 28px; border: 1px solid currentColor; padding: 7px 9px; color: var(--paper-dim); font: 600 9px/1 var(--mono); text-transform: uppercase; letter-spacing: .08em; white-space: nowrap; }
-.state-chip[data-state="unlocked"], .state-chip[data-state="locked"] { color: var(--acid); }
+.state-chip[data-state="online"] { color: var(--acid); }
 .state-chip[data-state="killed"], .state-chip[data-state="needs_attention"] { color: var(--vermilion); }
 .device-facts { display: grid; grid-template-columns: repeat(3, 1fr); align-self: end; margin: 0; border-top: 1px solid var(--line-soft); }
 .device-facts > div { min-width: 0; padding: 14px 10px 4px 0; }

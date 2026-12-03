@@ -33,15 +33,13 @@ describe("Unified Dashboard components", () => {
   it("renders distinct device states and keeps offline devices non-operable", async () => {
     const onOpen = vi.fn();
     const devices: DeviceView[] = [
-      { ...deviceBase, uiState: "unlocked" },
-      { ...deviceBase, device_id: "locked", name: "Locked Pi", uiState: "locked" },
+      { ...deviceBase, uiState: "online" },
       { ...deviceBase, device_id: "offline", name: "Offline WSL", state: "offline", uiState: "offline" },
       { ...deviceBase, device_id: "killed", name: "Killed PC", state: "offline", uiState: "killed" },
       { ...deviceBase, device_id: "attention", name: "Attention Linux", uiState: "needs_attention" },
     ];
-    render(<DeviceGrid devices={devices} onOpen={onOpen} onUnlock={vi.fn()} />);
-    expect(screen.getByText("Unlocked")).toBeVisible();
-    expect(screen.getByText("Locked")).toBeVisible();
+    render(<DeviceGrid devices={devices} onOpen={onOpen} />);
+    expect(screen.getByText("Online")).toBeVisible();
     expect(screen.getByText("Offline")).toBeVisible();
     expect(screen.getByText("Killed")).toBeVisible();
     expect(screen.getByText("Needs attention")).toBeVisible();

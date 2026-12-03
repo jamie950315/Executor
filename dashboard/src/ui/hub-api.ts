@@ -2,7 +2,7 @@ import { callDevice } from "./api";
 
 export interface HubRegistration { hub_id:string; public_key:{kty:"EC";crv:"P-256";x:string;y:string}; token_hash:string }
 export interface HubRecord { hub_id:string; public_key:HubRegistration["public_key"]; enabled:boolean }
-export interface HubLink { device_id:string; authorized:boolean; granted:boolean; delegation_version:number; expires_at:number }
+export interface HubLink { device_id:string; authorized:boolean; granted:boolean; expired?:boolean; delegation_version:number; expires_at:number; last_used_at?:number|null }
 export interface HubService {
   list(signal?:AbortSignal):Promise<HubRecord[]>;
   links(id:string,signal?:AbortSignal):Promise<HubLink[]>;

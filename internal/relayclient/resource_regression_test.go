@@ -85,7 +85,7 @@ func TestDuplicateRequestReleasesCancellationRegistration(t *testing.T) {
 	if !connection.requests.Add("duplicate", func() {}) {
 		t.Fatal("could not reserve request ID")
 	}
-	connection.startRequest(ctx, "duplicate", "status", nil, nil)
+	connection.startRequest(ctx, "duplicate", "status", nil)
 	if got := ctx.active.Load(); got != 0 {
 		t.Fatalf("rejected duplicate retained %d parent cancellation registrations", got)
 	}

@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-const HubGrantType = "executor-hub-grant+jwt"
+const (
+	HubGrantType        = "executor-hub-grant+jwt"
+	MaxHubGrantLifetime = 90 * 24 * time.Hour
+)
 
 var ErrInvalidHubGrant = errors.New("invalid or unauthorized Hub delegation")
 
@@ -45,7 +48,7 @@ func validHubClaims(c HubGrantClaims) bool {
 		len(c.DeviceID) <= 256 && len(c.HubID) <= 256 && len(c.JTI) <= 256 &&
 		c.Version == ProtocolVersion && strings.TrimSpace(c.DeviceID) != "" && strings.TrimSpace(c.HubID) != "" &&
 		c.Generation > 0 && c.DelegationVersion > 0 && c.IssuedAt > 0 && c.ExpiresAt > c.IssuedAt &&
-		c.ExpiresAt-c.IssuedAt <= int64(MaxGrantLifetime/time.Second) && strings.TrimSpace(c.JTI) != ""
+		c.ExpiresAt-c.IssuedAt <= int64(MaxHubGrantLifetime/time.Second) && strings.TrimSpace(c.JTI) != ""
 }
 
 func SignHubGrant(identity *DeviceIdentity, claims HubGrantClaims) (string, error) {

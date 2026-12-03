@@ -451,7 +451,7 @@ func TestUnifiedDashboardDocsCoverCloneSafeOwnerWorkflow(t *testing.T) {
 		"README.md": {
 			"scripts/deploy-dashboard-from-source.sh",
 			"Cloudflare Access",
-			"30-day",
+			"90-day sliding",
 			"emergency rescue",
 			"web ChatGPT cannot",
 		},

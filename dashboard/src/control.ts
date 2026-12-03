@@ -1,19 +1,13 @@
 import type { AccessIdentity } from "./access";
-import { deleteDeviceConditionally, getDevice, writeAudit, type DeviceRecord } from "./db";
+import { deleteDeviceConditionally, getDevice, writeAudit } from "./db";
 import type { RelayFailureCode, RelayStreamResult } from "./device-relay";
 import {
-  browserIdentity,
-  browserIdentitySetCookie,
-  cookieValue,
-  deviceGrantCookieName,
-  deviceGrantSetCookie,
   errorResponse,
   jsonResponse,
   readBoundedJSON,
   requireStateChangingRequest,
 } from "./http";
-import { verifyDeviceGrant } from "./shared/crypto";
-import { decodeEnvelope, makeEnvelope } from "./shared/wire";
+import { makeEnvelope } from "./shared/wire";
 import { relayHTTPResponse } from "./relay-response";
 import { prepareHubOwner, finalizeHubOwner, type HubOwnerAction } from "./hub-owner";
 
@@ -44,17 +38,11 @@ export function isAllowedControlMethod(method: string): boolean { return allowed
 
 interface ControlRoute {
   deviceID: string;
-  action: "unlock" | "call" | "delete";
-}
-
-interface UnlockedContext {
-  device: DeviceRecord;
-  browserID: string;
-  grant: string;
+  action: "call" | "delete";
 }
 
 export function matchControlRoute(request: Request, url: URL): ControlRoute | null {
-  const match = url.pathname.match(/^\/api\/devices\/([^/]+)(?:\/(unlock|call))?\/?$/u);
+  const match = url.pathname.match(/^\/api\/devices\/([^/]+)(?:\/(call))?\/?$/u);
   if (match?.[1] === undefined) {
     return null;
   }
@@ -66,8 +54,8 @@ export function matchControlRoute(request: Request, url: URL): ControlRoute | nu
     if (request.method === "DELETE" && (match[2] === undefined || match[2] === "") && url.pathname.endsWith("/")) {
       return { deviceID, action: "delete" };
     }
-    if (request.method === "POST" && (match[2] === "unlock" || match[2] === "call")) {
-      return { deviceID, action: match[2] };
+    if (request.method === "POST" && match[2] === "call") {
+      return { deviceID, action: "call" };
     }
     return null;
   } catch {
@@ -86,84 +74,11 @@ export async function handleControlRoute(
     return requestError;
   }
   switch (route.action) {
-    case "unlock":
-      return handleUnlock(request, env, access, route.deviceID);
     case "call":
       return handleCall(request, env, access, route.deviceID);
     case "delete":
       return handleDelete(request, env, access, route.deviceID);
   }
-}
-
-async function handleUnlock(
-  request: Request,
-  env: Env,
-  access: AccessIdentity,
-  deviceID: string,
-): Promise<Response> {
-  const device = await getDevice(env.DB, deviceID);
-  if (device === null) {
-    return errorResponse("device not found", 404);
-  }
-  const browser = browserIdentity(request);
-  if (browser.setCookie !== null) {
-    const headers = new Headers({ "set-cookie": browser.setCookie });
-    return jsonResponse({ error: "browser identity required" }, 409, headers);
-  }
-
-  let envelope;
-  try {
-    const body = await readBoundedJSON(request, maximumControlBodyBytes);
-    envelope = decodeEnvelope(
-      JSON.stringify({
-        version: 1,
-        type: "recovery_unlock",
-        message_id: crypto.randomUUID(),
-        payload: body,
-      }),
-    );
-    if (
-      envelope.type !== "recovery_unlock" ||
-      envelope.payload.envelope.device_id !== deviceID ||
-      envelope.payload.envelope.access_subject !== access.subject ||
-      envelope.payload.envelope.browser_id !== browser.id ||
-      envelope.payload.envelope.generation !== device.generation
-    ) {
-      throw new Error("invalid unlock context");
-    }
-  } catch {
-    await writeAudit(env.DB, deviceID, access.subject, "device.unlock", "rejected", Date.now());
-    return errorResponse("invalid request", 400);
-  }
-
-  const relayed = await env.DEVICE_RELAY.getByName(deviceID).relayOnce(envelope);
-  if (!relayed.ok) {
-    await writeAudit(env.DB, deviceID, access.subject, "device.unlock", relayed.error, Date.now());
-    return relayErrorResponse(relayed.error);
-  }
-  const grant = responseGrant(relayed.response, envelope.message_id);
-  if (grant === null) {
-    await writeAudit(env.DB, deviceID, access.subject, "device.unlock", "invalid_response", Date.now());
-    return errorResponse("unlock rejected", 502);
-  }
-  try {
-    await verifyDeviceGrant(device.public_jwk, grant, {
-      deviceID,
-      accessSubject: access.subject,
-      browserID: browser.id,
-      generation: device.generation,
-      now: new Date(),
-    });
-  } catch {
-    await writeAudit(env.DB, deviceID, access.subject, "device.unlock", "invalid_grant", Date.now());
-    return errorResponse("unlock rejected", 401);
-  }
-
-  const headers = new Headers();
-  headers.append("set-cookie", browserIdentitySetCookie(browser.id));
-  headers.append("set-cookie", await deviceGrantSetCookie(deviceID, grant));
-  await writeAudit(env.DB, deviceID, access.subject, "device.unlock", "success", Date.now());
-  return jsonResponse({ unlocked: true }, 200, headers);
 }
 
 async function handleCall(
@@ -172,10 +87,9 @@ async function handleCall(
   access: AccessIdentity,
   deviceID: string,
 ): Promise<Response> {
-  const unlocked = await verifyUnlocked(request, env, access, deviceID);
-  if (unlocked === null) {
-    await writeAudit(env.DB, deviceID, access.subject, "device.call", "locked", Date.now());
-    return errorResponse("device locked", 401);
+  const device = await getDevice(env.DB, deviceID);
+  if (device === null) {
+    return errorResponse("device not found", 404);
   }
   let method: string;
   let argumentsValue: unknown;
@@ -202,9 +116,7 @@ async function handleCall(
     method,
     arguments: {
       authorization: {
-        grant: unlocked.grant,
         access_subject: access.subject,
-        browser_id: unlocked.browserID,
       },
       input: argumentsValue,
     },
@@ -215,7 +127,7 @@ async function handleCall(
     return relayErrorResponse(relayed.error);
   }
   let response = await relayHTTPResponse(relayed.stream, requestID, request.signal);
-  if (hubAction !== undefined) response = await finalizeHubOwner(request,response,env,unlocked.device,hubAction,requestID);
+  if (hubAction !== undefined) response = await finalizeHubOwner(request,response,env,device,hubAction,requestID);
   try {
     await writeAudit(env.DB, deviceID, access.subject, method, response.ok ? "forwarded" : "response_failed", Date.now());
   } catch {
@@ -231,22 +143,21 @@ async function handleDelete(
   access: AccessIdentity,
   deviceID: string,
 ): Promise<Response> {
-  const unlocked = await verifyUnlocked(request, env, access, deviceID);
-  if (unlocked === null) {
-    await writeAudit(env.DB, deviceID, access.subject, "device.delete", "locked", Date.now());
-    return errorResponse("device locked", 401);
+  const device = await getDevice(env.DB, deviceID);
+  if (device === null) {
+    return errorResponse("device not found", 404);
   }
   try {
     exactRecord(await readBoundedJSON(request, 1024), []);
   } catch {
     return errorResponse("invalid request", 400);
   }
-  const deleted = await deleteDeviceConditionally(env.DB, unlocked.device, Date.now());
+  const deleted = await deleteDeviceConditionally(env.DB, device, Date.now());
   if (!deleted.deleted) {
     await writeAudit(env.DB, deviceID, access.subject, "device.delete", "changed", Date.now());
     return errorResponse("device changed", 409);
   }
-  await disconnectDeletedDevice(env.DEVICE_RELAY.getByName(deviceID), unlocked.device.generation);
+  await disconnectDeletedDevice(env.DEVICE_RELAY.getByName(deviceID), device.generation);
   await writeAudit(env.DB, deviceID, access.subject, "device.delete", "success", Date.now());
   return jsonResponse({ deleted: true });
 }
@@ -261,52 +172,6 @@ export async function disconnectDeletedDevice(
     // The registry deletion is authoritative. A temporary Durable Object
     // failure must not turn that completed deletion into an ambiguous 500.
     console.error("deleted device relay disconnect failed");
-  }
-}
-
-async function verifyUnlocked(
-  request: Request,
-  env: Env,
-  access: AccessIdentity,
-  deviceID: string,
-): Promise<UnlockedContext | null> {
-  const device = await getDevice(env.DB, deviceID);
-  if (device === null) {
-    return null;
-  }
-  const browser = browserIdentity(request);
-  if (browser.setCookie !== null) {
-    return null;
-  }
-  const cookieName = await deviceGrantCookieName(deviceID);
-  const grant = cookieValue(request, cookieName);
-  if (grant === null) {
-    return null;
-  }
-  try {
-    await verifyDeviceGrant(device.public_jwk, grant, {
-      deviceID,
-      accessSubject: access.subject,
-      browserID: browser.id,
-      generation: device.generation,
-      now: new Date(),
-    });
-    return { device, browserID: browser.id, grant };
-  } catch {
-    return null;
-  }
-}
-
-function responseGrant(response: string, requestID: string): string | null {
-  try {
-    const envelope = decodeEnvelope(response);
-    if (envelope.type !== "response" || envelope.payload.request_id !== requestID) {
-      return null;
-    }
-    const result = exactRecord(envelope.payload.result, ["grant"]);
-    return typeof result.grant === "string" && result.grant.length <= 16 * 1024 ? result.grant : null;
-  } catch {
-    return null;
   }
 }
 

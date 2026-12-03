@@ -14,9 +14,16 @@ export async function handleHubAdmin(request: Request, env: Env, access: AccessI
   const links = /^\/api\/hubs\/([A-Za-z0-9_-]{1,128})\/devices$/.exec(path);
   if (links !== null && request.method === "GET") {
     if (await registeredHub(env.DB,links[1]!) === null) return errorResponse("Hub not found",404);
-    const rows = await env.DB.prepare(`SELECT h.device_id,h.device_generation,h.delegation_version,h.expires_at,length(h.grant)>0 AS granted,d.generation AS current_generation
-      FROM hub_devices h JOIN devices d ON d.device_id=h.device_id WHERE h.hub_id=? ORDER BY h.device_id`).bind(links[1]).all<{device_id:string;device_generation:number;delegation_version:number;expires_at:number;granted:number;current_generation:number}>();
-    return jsonResponse({devices:rows.results.map(row=>({device_id:row.device_id,delegation_version:row.delegation_version,expires_at:row.expires_at,granted:row.granted===1,authorized:row.granted===1&&row.expires_at>Date.now()&&row.device_generation===row.current_generation}))});
+    const now = Date.now();
+    const rows = await env.DB.prepare(`SELECT h.device_id,h.device_generation,h.delegation_version,h.expires_at,h.last_used_at,length(h.grant)>0 AS granted,d.generation AS current_generation
+      FROM hub_devices h JOIN devices d ON d.device_id=h.device_id WHERE h.hub_id=? ORDER BY h.device_id`).bind(links[1]).all<{device_id:string;device_generation:number;delegation_version:number;expires_at:number;last_used_at:number|null;granted:number;current_generation:number}>();
+    return jsonResponse({devices:rows.results.map(row=>{
+      const currentGen = row.device_generation === row.current_generation;
+      const granted = row.granted === 1;
+      const authorized = granted && currentGen && row.expires_at > now;
+      const expired = granted && currentGen && row.expires_at <= now;
+      return {device_id:row.device_id,delegation_version:row.delegation_version,expires_at:row.expires_at,last_used_at:row.last_used_at,granted,authorized,expired};
+    })});
   }
   if (path === "/api/hubs" && request.method === "GET") {
     const rows = await env.DB.prepare("SELECT hub_id, public_jwk, enabled FROM hubs ORDER BY hub_id").all<Pick<RegisteredHub,"hub_id"|"public_jwk"|"enabled">>();

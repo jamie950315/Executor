@@ -48,7 +48,7 @@ const device: DeviceRecord = {
 beforeEach(() => {
   vi.useFakeTimers();
   setVisibility("visible");
-  vi.mocked(fetchSession).mockReset().mockResolvedValue({ access_subject: "access-1", browser_id: "browser-1" });
+  vi.mocked(fetchSession).mockReset().mockResolvedValue({ access_subject: "access-1" });
   vi.mocked(fetchDevices).mockReset().mockResolvedValue([device]);
   vi.mocked(callDevice).mockReset().mockResolvedValue({ requestID: "probe", result: { ready: true } });
   vi.mocked(removeDevice).mockReset().mockResolvedValue();
@@ -124,15 +124,10 @@ describe("fleet revalidation", () => {
     view.unmount();
   });
 
-  it("maps expired grants, offline relays, other failures, and proven reconnects without inventing a grant", async () => {
+  it("maps offline relays, other failures, and proven reconnects without unlock prompts", async () => {
     const view = render(<App />);
     await flushAsyncWork();
-    expect(screen.getByText("Unlocked")).toBeVisible();
-
-    vi.mocked(callDevice).mockRejectedValueOnce(new DeviceLockedError());
-    window.dispatchEvent(new Event("online"));
-    await flushAsyncWork();
-    expect(screen.getByRole("button", { name: "Unlock Owner Mac" })).toBeVisible();
+    expect(screen.getByText("Online")).toBeVisible();
 
     vi.mocked(callDevice).mockRejectedValueOnce(new DeviceOfflineError());
     window.dispatchEvent(new Event("online"));
@@ -146,7 +141,7 @@ describe("fleet revalidation", () => {
 
     window.dispatchEvent(new Event("online"));
     await flushAsyncWork();
-    expect(screen.getByText("Unlocked")).toBeVisible();
+    expect(screen.getByText("Online")).toBeVisible();
     view.unmount();
   });
 
@@ -219,7 +214,7 @@ describe("fleet revalidation", () => {
   });
 
   it.each([
-    ["locked", new DeviceLockedError(), "Unlock Owner Mac"],
+    ["unauthorized", new DeviceLockedError(), "Cloudflare Access session expired. Reload to sign in again."],
     ["offline", new DeviceOfflineError(), "Offline"],
   ])("returns non-file workspaces to the fleet when a call reports %s", async (_state, error, expected) => {
     const view = render(<App />);
@@ -229,13 +224,13 @@ describe("fleet revalidation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open Owner Mac" }));
     await flushAsyncWork();
     expect(screen.queryByRole("heading", { name: "Overview" })).not.toBeInTheDocument();
-    if (_state === "locked") expect(screen.getByRole("button", { name: expected })).toBeVisible();
+    if (_state === "unauthorized") expect(screen.getByText(expected)).toBeVisible();
     else { expect(screen.getByText(expected)).toBeVisible(); expect(screen.getByRole("alert")).toHaveTextContent("outcome unconfirmed"); }
     view.unmount();
   });
 
   it.each([
-    ["locked", new DeviceLockedError(), "Unlock Owner Mac"],
+    ["unauthorized", new DeviceLockedError(), "Cloudflare Access session expired. Reload to sign in again."],
     ["offline", new DeviceOfflineError(), "Offline"],
   ])("returns the real Control Remove flow to the fleet when deletion reports %s", async (_state, error, expected) => {
     vi.mocked(removeDevice).mockRejectedValueOnce(error);
@@ -249,7 +244,7 @@ describe("fleet revalidation", () => {
     await flushAsyncWork();
 
     expect(screen.queryByRole("tab", { name: "Control" })).not.toBeInTheDocument();
-    if (_state === "locked") expect(screen.getByRole("button", { name: expected })).toBeVisible();
+    if (_state === "unauthorized") expect(screen.getByText(expected)).toBeVisible();
     else { expect(screen.getByText(expected)).toBeVisible(); expect(screen.getByRole("alert")).toHaveTextContent("outcome unconfirmed"); }
     view.unmount();
   });

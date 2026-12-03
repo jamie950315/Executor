@@ -1,13 +1,12 @@
 import type { DeviceRecord } from "./api";
 
-export type DeviceUIState = "locked" | "unlocked" | "offline" | "killed" | "needs_attention";
+export type DeviceUIState = "online" | "offline" | "killed" | "needs_attention";
 export interface DeviceView extends DeviceRecord {
   uiState: DeviceUIState;
 }
 
 const stateLabels: Record<DeviceUIState, string> = {
-  locked: "Locked",
-  unlocked: "Unlocked",
+  online: "Online",
   offline: "Offline",
   killed: "Killed",
   needs_attention: "Needs attention",
@@ -16,11 +15,9 @@ const stateLabels: Record<DeviceUIState, string> = {
 export function DeviceGrid({
   devices,
   onOpen,
-  onUnlock,
 }: {
   devices: DeviceView[];
   onOpen: (device: DeviceView) => void;
-  onUnlock: (device: DeviceView) => void;
 }) {
   if (devices.length === 0) {
     return (
@@ -34,8 +31,7 @@ export function DeviceGrid({
   return (
     <section className="device-grid" aria-label="Enrolled devices">
       {devices.map((device, index) => {
-        const canOpen = device.uiState === "unlocked" || device.uiState === "needs_attention";
-        const canUnlock = device.uiState === "locked";
+        const canOpen = device.uiState === "online" || device.uiState === "needs_attention";
         return (
           <article className={`device-card state-${device.uiState}`} key={device.device_id}>
             <div className="card-index" aria-hidden="true">{String(index + 1).padStart(2, "0")}</div>
@@ -53,13 +49,9 @@ export function DeviceGrid({
               <div className="wide"><dt>MCP endpoint</dt><dd>{device.mcp_url || "Relay only — no public MCP endpoint"}</dd></div>
             </dl>
             <footer>
-              {canUnlock ? (
-                <button className="primary-button" onClick={() => onUnlock(device)}>Unlock {device.name}</button>
-              ) : (
-                <button className="primary-button" disabled={!canOpen} onClick={() => onOpen(device)}>
-                  Open {device.name}
-                </button>
-              )}
+              <button className="primary-button" disabled={!canOpen} onClick={() => onOpen(device)}>
+                Open {device.name}
+              </button>
               <span className="relay-indicator" data-online={device.state === "online"}>
                 {device.state === "online" ? "Relay live" : "Relay down"}
               </span>

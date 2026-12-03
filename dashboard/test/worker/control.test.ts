@@ -49,40 +49,40 @@ beforeEach(async () => {
   ]);
 });
 
-describe("unlocked device control", () => {
-  it("relays opaque recovery ciphertext and scopes a verified grant cookie to one device", async () => {
+describe("Access-authenticated device control", () => {
+  it("rejects unauthenticated and invalid Access requests and removes the unlock route", async () => {
     const socket = await enrolledAuthenticatedSocket();
-    const unlocked = await unlock(socket);
 
-    expect(unlocked.grantCookie).toMatch(
-      /^__Secure-executor-grant-[0-9a-f]{16}=.+; Path=\/api\/devices\/device-vector-1; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict$/,
-    );
-    expect(unlocked.browserRefreshCookie).toMatch(
-      /^__Host-executor-browser=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict$/,
-    );
-    expect(cookiePair(unlocked.browserRefreshCookie)).toBe(unlocked.browserCookie);
-    expect(unlocked.grantCookie).not.toContain("grant-device-vector-1");
-
-    const audits = await env.DB.prepare("SELECT * FROM audits ORDER BY id").all();
-    expect(JSON.stringify(audits.results)).not.toContain(recoveryMarker);
-    expect(audits.results).toContainEqual(
-      expect.objectContaining({
-        device_id: deviceID,
-        access_subject: accessSubject,
-        action: "device.unlock",
-        outcome: "success",
-      }),
-    );
-    await runInDurableObject(env.DEVICE_RELAY.getByName(deviceID), async (_instance, state) => {
-      expect(await state.storage.list()).toEqual(new Map());
-      for (const relaySocket of state.getWebSockets()) {
-        expect(JSON.stringify(relaySocket.deserializeAttachment())).not.toContain(recoveryMarker);
-      }
+    const missingAccess = await SELF.fetch(`${dashboardOrigin}/api/devices/${deviceID}/call`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: dashboardOrigin },
+      body: JSON.stringify({ method: "device_status", arguments: {} }),
     });
+    expect(missingAccess.status).toBe(401);
+
+    const invalidAccess = await SELF.fetch(`${dashboardOrigin}/api/devices/${deviceID}/call`, {
+      method: "POST",
+      headers: {
+        "cf-access-jwt-assertion": "not-a-valid-jwt",
+        "content-type": "application/json",
+        origin: dashboardOrigin,
+      },
+      body: JSON.stringify({ method: "device_status", arguments: {} }),
+    });
+    expect(invalidAccess.status).toBe(401);
+
+    const accessToken = await makeAccessToken();
+    const removedUnlock = await SELF.fetch(`${dashboardOrigin}/api/devices/${deviceID}/unlock`, {
+      method: "POST",
+      headers: controlHeaders(accessToken),
+      body: JSON.stringify({ envelope: {} }),
+    });
+    expect(removedUnlock.status).toBe(404);
+    await expect(noMessage(socket, 20)).resolves.toBe(true);
     socket.close(1000, "test complete");
   });
 
-  it("revalidates the grant and strictly correlates each versioned call response", async () => {
+  it("relays Access-authenticated owner calls without unlock cookies and correlates each response", async () => {
     const socket = await enrolledAuthenticatedSocket();
     const unlocked = await unlock(socket);
     const argumentMarker = "SENSITIVE_CALL_ARGUMENT_MARKER";
@@ -101,9 +101,7 @@ describe("unlocked device control", () => {
       method: "device_status",
       arguments: {
         authorization: {
-          grant: cookiePair(unlocked.grantCookie).slice(cookiePair(unlocked.grantCookie).indexOf("=") + 1),
           access_subject: accessSubject,
-          browser_id: unlocked.browserCookie.slice(unlocked.browserCookie.indexOf("=") + 1),
         },
         input: { marker: argumentMarker },
       },
@@ -116,6 +114,7 @@ describe("unlocked device control", () => {
 
     const response = await callPromise;
     expect(response.status).toBe(200);
+    expect(response.headers.get("set-cookie")).toBeNull();
     expect(response.headers.get("content-type")).toBe("application/x-ndjson; charset=utf-8");
     expect(new TextDecoder().decode(await response.arrayBuffer()).trim()).toBe(
       JSON.stringify(responseEnvelope),
@@ -322,45 +321,26 @@ describe("unlocked device control", () => {
     socket.close(1000, "test complete");
   });
 
-  it.each(["status", "ice", "start", "renew", "stop"])("requires this browser's unlock grant for live desktop %s", async (action) => {
+  it.each(["status", "ice", "start", "renew", "stop"])("requires valid Cloudflare Access for live desktop %s", async (action) => {
     const socket = await enrolledAuthenticatedSocket();
-    const unlocked = await unlock(socket);
     const body = { method: "desktop_live", arguments: { action } };
-    const missingGrant = await SELF.fetch(`${dashboardOrigin}/api/devices/${deviceID}/call`, {
+    const missingAccess = await SELF.fetch(`${dashboardOrigin}/api/devices/${deviceID}/call`, {
       method: "POST",
-      headers: controlHeaders(unlocked.accessToken, unlocked.browserCookie),
+      headers: { "content-type": "application/json", origin: dashboardOrigin },
       body: JSON.stringify(body),
     });
-    expect(missingGrant.status).toBe(401);
-    await expect(missingGrant.json()).resolves.toEqual({ error: "device locked" });
-    const otherBrowser = await controlRequest("call", {
-      ...unlocked,
-      browserCookie: `__Host-executor-browser=${"A".repeat(43)}`,
-    }, body);
-    expect(otherBrowser.status).toBe(401);
-    await expect(otherBrowser.json()).resolves.toEqual({ error: "device locked" });
-    await expect(noMessage(socket, 20)).resolves.toBe(true);
-    socket.close(1000, "test complete");
-  });
-
-  it("invalidates an otherwise valid cookie immediately when generation changes", async () => {
-    const socket = await enrolledAuthenticatedSocket();
-    const unlocked = await unlock(socket);
-    await env.DB.prepare("UPDATE devices SET generation = generation + 1 WHERE device_id = ?")
-      .bind(deviceID)
-      .run();
-
-    const response = await controlRequest("call", unlocked, {
-      method: "device_status",
-      arguments: {},
+    expect(missingAccess.status).toBe(401);
+    const invalidAccess = await SELF.fetch(`${dashboardOrigin}/api/devices/${deviceID}/call`, {
+      method: "POST",
+      headers: controlHeaders("invalid.jwt.token"),
+      body: JSON.stringify(body),
     });
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: "device locked" });
+    expect(invalidAccess.status).toBe(401);
     await expect(noMessage(socket, 20)).resolves.toBe(true);
     socket.close(1000, "test complete");
   });
 
-  it("returns 503 without queueing when the granted device is offline", async () => {
+  it("returns 503 without queueing when the device is offline", async () => {
     const socket = await enrolledAuthenticatedSocket();
     const unlocked = await unlock(socket);
     socket.close(1000, "go offline");
@@ -387,7 +367,7 @@ describe("unlocked device control", () => {
     socket.close(1000, "test complete");
   });
 
-  it("accepts canonical trailing-slash DELETE under a valid grant and leaves no registry row", async () => {
+  it("accepts canonical trailing-slash DELETE under Access auth and leaves no registry row", async () => {
     const socket = await enrolledAuthenticatedSocket();
     const unlocked = await unlock(socket);
 
@@ -405,7 +385,7 @@ describe("unlocked device control", () => {
     await closed;
   });
 
-  it("keeps a monotonic deletion tombstone so an old grant cannot resurrect", async () => {
+  it("keeps a monotonic deletion tombstone so an old generation cannot resurrect", async () => {
     const socket = await enrolledAuthenticatedSocket();
     const unlocked = await unlock(socket);
     const closed = nextClose(socket);
@@ -416,80 +396,15 @@ describe("unlocked device control", () => {
     expect((await enrollDeviceGeneration(7)).status).toBe(409);
     expect((await enrollDeviceGeneration(8)).status).toBe(409);
     expect((await enrollDeviceGeneration(9)).status).toBe(201);
-
-    const oldGrantCall = await controlRequest("call", unlocked, {
-      method: "device_status",
-      arguments: {},
-    });
-    expect(oldGrantCall.status).toBe(401);
-    await expect(oldGrantCall.json()).resolves.toEqual({ error: "device locked" });
   });
 });
 
 interface UnlockedSession {
   accessToken: string;
-  browserCookie: string;
-  browserRefreshCookie: string;
-  grantCookie: string;
 }
 
-async function unlock(socket: WebSocket): Promise<UnlockedSession> {
-  const accessToken = await makeAccessToken();
-  const listResponse = await SELF.fetch(`${dashboardOrigin}/api/devices`, {
-    headers: { "cf-access-jwt-assertion": accessToken },
-  });
-  const browserCookie = cookiePair(requiredHeader(listResponse, "set-cookie"));
-  const browserID = browserCookie.slice(browserCookie.indexOf("=") + 1);
-  const envelope: RecoveryEnvelope = {
-    ...vectors.recovery.expected_envelope,
-    version: 1,
-    algorithm: "ECDH-P256+HKDF-SHA256+A256GCM",
-    access_subject: accessSubject,
-    browser_id: browserID,
-    ciphertext: recoveryMarker,
-    ephemeral_public_key: {
-      kty: "EC",
-      crv: "P-256",
-      x: vectors.recovery.expected_envelope.ephemeral_public_key.x,
-      y: vectors.recovery.expected_envelope.ephemeral_public_key.y,
-    },
-  };
-
-  const unlockPromise = SELF.fetch(`${dashboardOrigin}/api/devices/${deviceID}/unlock`, {
-    method: "POST",
-    headers: controlHeaders(accessToken, browserCookie),
-    body: JSON.stringify({ envelope }),
-  });
-  const unlockRequest = decodeEnvelope(await nextMessage(socket));
-  expect(unlockRequest.type).toBe("recovery_unlock");
-  if (unlockRequest.type !== "recovery_unlock") {
-    throw new Error("expected recovery unlock");
-  }
-  expect(unlockRequest.payload.envelope).toEqual(envelope);
-  const grant = await signGrant(browserID);
-  socket.send(
-    JSON.stringify(
-      makeEnvelope("response", "unlock-response", {
-        request_id: unlockRequest.message_id,
-        result: { grant },
-      }),
-    ),
-  );
-  const response = await unlockPromise;
-  expect(response.status).toBe(200);
-  await expect(response.json()).resolves.toEqual({ unlocked: true });
-  const setCookies = response.headers.getSetCookie();
-  const browserRefreshCookie = setCookies.find((value) => value.startsWith("__Host-executor-browser="));
-  const grantCookie = setCookies.find((value) => value.startsWith("__Secure-executor-grant-"));
-  if (browserRefreshCookie === undefined || grantCookie === undefined) {
-    throw new Error(`unlock response cookies = ${JSON.stringify(setCookies)}`);
-  }
-  return {
-    accessToken,
-    browserCookie,
-    browserRefreshCookie,
-    grantCookie,
-  };
+async function unlock(_socket: WebSocket): Promise<UnlockedSession> {
+  return { accessToken: await makeAccessToken() };
 }
 
 async function controlRequest(
@@ -506,19 +421,15 @@ async function controlRequest(
         : `/api/devices/${deviceID}/${suffix}`;
   return SELF.fetch(`${dashboardOrigin}${path}`, {
     method,
-    headers: controlHeaders(
-      session.accessToken,
-      `${session.browserCookie}; ${cookiePair(session.grantCookie)}`,
-    ),
+    headers: controlHeaders(session.accessToken),
     body: JSON.stringify(body),
   });
 }
 
-function controlHeaders(accessToken: string, cookie: string): HeadersInit {
+function controlHeaders(accessToken: string): HeadersInit {
   return {
     "cf-access-jwt-assertion": accessToken,
     "content-type": "application/json",
-    cookie,
     origin: dashboardOrigin,
   };
 }

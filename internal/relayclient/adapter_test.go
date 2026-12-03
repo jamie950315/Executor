@@ -156,19 +156,7 @@ func TestAdapterRevalidatesGrantBeforeDispatchAndCachesByGenerationAndEndpoints(
 	if _, err := secrets.Rotate(cfg.StateDir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adapter.HandleRequest(context.Background(), "request-old", "device_status", arguments); !errors.Is(err, ErrRequestUnauthorized) {
-		t.Fatalf("old grant error = %v", err)
-	}
-	if len(dispatchers) != 2 || len(dispatchers[1].calls) != 1 {
-		t.Fatal("revoked grant reached host dispatch")
-	}
-	current, err := secrets.Load(cfg.StateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	newGrant := signGrantForTest(t, current, cfg, "access-1", "browser-1", time.Unix(1_700_000_000, 0))
-	newArguments := callArgumentsForTest(t, newGrant, "access-1", "browser-1", map[string]any{"action": "summary"})
-	if _, err := adapter.HandleRequest(context.Background(), "request-new", "device_status", newArguments); err != nil {
+	if _, err := adapter.HandleRequest(context.Background(), "request-new", "device_status", arguments); err != nil {
 		t.Fatal(err)
 	}
 	if len(dispatchers) != 3 || len(dispatchers[2].calls) != 1 {
@@ -220,7 +208,7 @@ func TestAdapterRebuildsDispatcherWhenStateDirectoryChanges(t *testing.T) {
 
 func TestAdapterRejectsWrongContextAndUnsupportedMethodBeforeAction(t *testing.T) {
 	t.Parallel()
-	configPath, cfg, values := relayFixture(t)
+	configPath, cfg, _ := relayFixture(t)
 	dispatcher := &recordingDispatcher{}
 	adapter, err := NewAdapter(AdapterOptions{
 		ConfigPath:        configPath,
@@ -230,12 +218,11 @@ func TestAdapterRejectsWrongContextAndUnsupportedMethodBeforeAction(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant := signGrantForTest(t, values, cfg, "access-1", "browser-1", time.Unix(1_700_000_000, 0))
-	wrongContext := callArgumentsForTest(t, grant, "access-2", "browser-1", map[string]any{"path": "/"})
-	if _, err := adapter.HandleRequest(context.Background(), "request-1", "filesystem_read", wrongContext); !errors.Is(err, ErrRequestUnauthorized) {
-		t.Fatalf("wrong context error = %v", err)
+	missingAccess := callArgumentsForTest(t, "", "", "", map[string]any{"path": "/"})
+	if _, err := adapter.HandleRequest(context.Background(), "request-1", "filesystem_read", missingAccess); !errors.Is(err, ErrRequestUnauthorized) {
+		t.Fatalf("missing access subject error = %v", err)
 	}
-	valid := callArgumentsForTest(t, grant, "access-1", "browser-1", map[string]any{})
+	valid := callArgumentsForTest(t, "", "access-1", "", map[string]any{})
 	const sensitiveMethod = "SENSITIVE_METHOD_MARKER"
 	if _, err := adapter.HandleRequest(context.Background(), "request-2", sensitiveMethod, valid); !errors.Is(err, ErrUnsupportedMethod) {
 		t.Fatalf("unsupported method error = %v", err)
@@ -256,55 +243,6 @@ func TestAdapterRejectsWrongContextAndUnsupportedMethodBeforeAction(t *testing.T
 	}
 	if bytes.Contains(auditBytes, []byte(sensitiveMethod)) || bytes.Contains(auditBytes, []byte(sensitiveDisabledMethod)) {
 		t.Fatalf("unsupported method polluted metadata-only audit: %s", auditBytes)
-	}
-}
-
-func TestAdapterRecoveryUnlockVerifiesLocalKeyAndReturnsBoundThirtyDayGrant(t *testing.T) {
-	t.Parallel()
-	configPath, cfg, values := relayFixture(t)
-	now := time.Unix(1_700_000_000, 0)
-	adapter, err := NewAdapter(AdapterOptions{ConfigPath: configPath, Now: func() time.Time { return now }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, err := relay.ParseDeviceIdentity(values.RelayPrivateJWK)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contextValue := relay.RecoveryContext{
-		DeviceID: cfg.UnifiedDashboard.DeviceID, AccessSubject: "access-1", BrowserID: "browser-1", Generation: values.Generation,
-	}
-	envelope, err := relay.SealRecoveryEnvelope(identity.PublicJWK(), contextValue, values.RecoveryKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := adapter.HandleRecoveryUnlock(context.Background(), "unlock-1", relay.RecoveryUnlockPayload{Envelope: envelope})
-	if err != nil {
-		t.Fatalf("HandleRecoveryUnlock: %v", err)
-	}
-	var payload struct {
-		Grant string `json:"grant"`
-	}
-	if err := json.Unmarshal(result.Payload, &payload); err != nil || payload.Grant == "" {
-		t.Fatalf("unlock payload = %s err=%v", result.Payload, err)
-	}
-	claims, err := relay.VerifyDeviceGrant(identity.PublicJWK(), payload.Grant, relay.GrantExpectation{
-		DeviceID: cfg.UnifiedDashboard.DeviceID, AccessSubject: "access-1", BrowserID: "browser-1",
-		Generation: values.Generation, Now: now,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if claims.ExpiresAt-claims.IssuedAt != int64(relay.MaxGrantLifetime/time.Second) || claims.JTI == "" {
-		t.Fatalf("grant claims = %#v", claims)
-	}
-
-	wrong, err := relay.SealRecoveryEnvelope(identity.PublicJWK(), contextValue, "wrong-recovery-key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rejected, err := adapter.HandleRecoveryUnlock(context.Background(), "unlock-2", relay.RecoveryUnlockPayload{Envelope: wrong}); !errors.Is(err, ErrRequestUnauthorized) || len(rejected.Payload) != 0 {
-		t.Fatalf("wrong recovery result = %#v error=%v", rejected, err)
 	}
 }
 

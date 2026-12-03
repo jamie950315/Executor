@@ -4,7 +4,6 @@ export type { CallResult } from "../shared/relay-reader";
 
 export interface SessionContext {
   access_subject: string;
-  browser_id: string;
 }
 
 export interface DeviceRecord {
@@ -31,10 +30,10 @@ export async function fetchSession(signal?: AbortSignal, fetcher: Fetcher = fetc
     signal,
   });
   const value = await strictJSONResponse(response);
-  if (!isRecord(value) || !validText(value.access_subject, 512) || !validText(value.browser_id, 256)) {
+  if (!isRecord(value) || !validText(value.access_subject, 512)) {
     throw new DeviceActionError("Session is unavailable");
   }
-  return { access_subject: value.access_subject, browser_id: value.browser_id };
+  return { access_subject: value.access_subject };
 }
 
 export async function fetchDevices(signal?: AbortSignal, fetcher: Fetcher = fetch): Promise<DeviceRecord[]> {
@@ -48,28 +47,6 @@ export async function fetchDevices(signal?: AbortSignal, fetcher: Fetcher = fetc
     throw new DeviceActionError("Device registry is unavailable");
   }
   return value.devices as DeviceRecord[];
-}
-
-export async function unlockDevice(
-  deviceID: string,
-  envelope: unknown,
-  signal?: AbortSignal,
-  fetcher: Fetcher = fetch,
-): Promise<void> {
-  const response = await fetcher(`/api/devices/${encodeURIComponent(deviceID)}/unlock`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify({ envelope }),
-    signal,
-  });
-  if (!response.ok) {
-    throw responseError(response.status);
-  }
-  const value = await strictJSONResponse(response);
-  if (!isRecord(value) || value.unlocked !== true) {
-    throw new DeviceActionError("Unlock failed");
-  }
 }
 
 export async function removeDevice(

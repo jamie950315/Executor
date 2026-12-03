@@ -10,14 +10,14 @@ Executor is a self-hosted, cross-platform MCP server that lets an authenticated 
 - Official product and binary name: `Executor` / `executor`.
 - Remote access uses a user-owned Cloudflare account, zone, named Tunnel, and hostname.
 - MCP transports: Streamable HTTP and local stdio; legacy SSE compatibility may be enabled.
-- Authentication: OAuth 2.1 by default, optional explicitly unsafe URL-secret compatibility mode.
+- Authentication: OAuth 2.1 by default for MCP; Cloudflare Access on the centralized Dashboard hostnames is the owner trust root for direct device control and Hub management (no per-device browser unlock or browser unlock cookies). Hub delegations use a 90-day sliding lifetime renewed automatically on successful Hub use (locking only after 90 consecutive unused days, with one-click re-enable in the Hub manager). Recovery Keys are retained for emergency/recovery paths (Kill Switch, credential rotation, local rescue, device re-enrollment).
 - No directory allowlist or command allowlist. Owner and administrator terminals may access the whole host.
 - Persistent terminal sessions retain cwd, environment, background processes, PTY input, and output.
 - Active logged-in desktop control is in v1: screenshots, accessibility tree, mouse, keyboard, windows, and applications.
 - GUI control stops when the desktop is locked or logged out; terminal/admin control remains available.
 - Components: unprivileged `executor-agent`, privileged `executor-broker`, active-user `executor-desktop`, CLI `executor`, and independent `executor-kill`.
 - Local dashboard binds only to `127.0.0.1`.
-- Kill Switch stops the tunnel and all sessions, revokes OAuth tokens, rotates URL/IPC/recovery credentials, and does not depend on the main agent being healthy.
+- Kill Switch stops the tunnel and all sessions, revokes OAuth tokens and Hub delegations (by advancing credential generation and writing the disabled marker), rotates URL/IPC/recovery credentials, and does not depend on the main agent being healthy.
 
 ## Engineering rules
 

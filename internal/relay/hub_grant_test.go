@@ -55,6 +55,37 @@ func TestHubGrantIsDeviceAndHubBound(t *testing.T) {
 	}
 }
 
+func TestHubGrantAllowsNinetyDayLifetimeAndRejectsExceeding(t *testing.T) {
+	identity, err := GenerateDeviceIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000000, 0)
+	base := HubGrantClaims{
+		Version: 1, DeviceID: "mac", HubID: "pi5", HubKeyID: strings.Repeat("a", 64),
+		Generation: 2, DelegationVersion: 3, IssuedAt: now.Unix(),
+		ExpiresAt: now.Add(90 * 24 * time.Hour).Unix(), JTI: "ninety-day-grant",
+	}
+	token, err := SignHubGrant(identity, base)
+	if err != nil {
+		t.Fatalf("SignHubGrant 90d failed: %v", err)
+	}
+	expected := HubGrantExpectation{DeviceID: base.DeviceID, HubID: base.HubID, HubKeyID: base.HubKeyID, Generation: 2, DelegationVersion: 3, Now: now.Add(89 * 24 * time.Hour)}
+	if _, err := VerifyHubGrant(identity.PublicJWK(), token, expected); err != nil {
+		t.Fatalf("VerifyHubGrant 89d elapsed failed: %v", err)
+	}
+	expiredExpected := expected
+	expiredExpected.Now = now.Add(90*24*time.Hour + time.Second)
+	if _, err := VerifyHubGrant(identity.PublicJWK(), token, expiredExpected); err == nil {
+		t.Fatal("expired 90d Hub grant was accepted")
+	}
+	tooLong := base
+	tooLong.ExpiresAt = now.Add(90*24*time.Hour + time.Second).Unix()
+	if _, err := SignHubGrant(identity, tooLong); err == nil {
+		t.Fatal("Hub grant exceeding 90d was signed")
+	}
+}
+
 func TestHubGrantRejectsUnboundedOrIncompleteDelegation(t *testing.T) {
 	identity, err := GenerateDeviceIdentity()
 	if err != nil {
@@ -64,7 +95,7 @@ func TestHubGrantRejectsUnboundedOrIncompleteDelegation(t *testing.T) {
 	claims := HubGrantClaims{Version: 1, DeviceID: "mac", HubID: "pi5", HubKeyID: strings.Repeat("a", 64), Generation: 2, DelegationVersion: 3, IssuedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix(), JTI: "test-grant"}
 	for _, change := range []func(*HubGrantClaims){
 		func(c *HubGrantClaims) { c.HubID = "" }, func(c *HubGrantClaims) { c.HubKeyID = "not-a-key-id" },
-		func(c *HubGrantClaims) { c.DelegationVersion = 0 }, func(c *HubGrantClaims) { c.ExpiresAt = now.Add(31 * 24 * time.Hour).Unix() },
+		func(c *HubGrantClaims) { c.DelegationVersion = 0 }, func(c *HubGrantClaims) { c.ExpiresAt = now.Add(91 * 24 * time.Hour).Unix() },
 	} {
 		c := claims
 		change(&c)

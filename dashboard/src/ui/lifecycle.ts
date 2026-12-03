@@ -19,7 +19,7 @@ export async function runSensitiveLifecycle(
   const expected: SensitiveResultContext = {
     device_id: device.device_id,
     access_subject: session.access_subject,
-    browser_id: session.browser_id,
+    browser_id: "access",
     generation: device.generation + 1,
     request_id: response.requestID,
     method,

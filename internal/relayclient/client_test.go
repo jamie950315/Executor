@@ -717,7 +717,7 @@ func TestPreparedRemoteKillStopsAgentOnlyAfterEncryptedResponseAndSocketClose(t 
 		"response_public_key": browser.PublicJWK(),
 	})
 
-	connection.startRequest(context.Background(), "prepared-remote-kill", "control.kill", arguments, nil)
+	connection.startRequest(context.Background(), "prepared-remote-kill", "control.kill", arguments)
 	refreshWire := nextFakeWrite(t, socket)
 	var refresh signedDeviceRefresh
 	if err := json.Unmarshal(refreshWire, &refresh); err != nil || refresh.Generation != values.Generation+1 {
@@ -778,7 +778,7 @@ func TestLifecycleRefreshTimeoutStillReturnsEncryptedRecoveryResultAndReconnects
 		"response_public_key": browser.PublicJWK(),
 	})
 
-	connection.startRequest(context.Background(), "request-refresh-timeout", "control.rotate", arguments, nil)
+	connection.startRequest(context.Background(), "request-refresh-timeout", "control.rotate", arguments)
 	refreshWire := nextFakeWrite(t, socket)
 	var refresh signedDeviceRefresh
 	if err := json.Unmarshal(refreshWire, &refresh); err != nil || refresh.Generation != values.Generation+1 {
@@ -828,7 +828,7 @@ func TestRequestCancellationReleasesLifecycleRefreshAndRequestState(t *testing.T
 	arguments := callArgumentsForTest(t, grant, "access-1", "browser-1", map[string]any{
 		"response_public_key": browser.PublicJWK(),
 	})
-	connection.startRequest(context.Background(), "request-cancel-refresh", "control.rotate", arguments, nil)
+	connection.startRequest(context.Background(), "request-cancel-refresh", "control.rotate", arguments)
 	refreshWire := nextFakeWrite(t, socket)
 	var refresh signedDeviceRefresh
 	if err := json.Unmarshal(refreshWire, &refresh); err != nil || refresh.Generation != values.Generation+1 {

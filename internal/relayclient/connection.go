@@ -408,14 +408,7 @@ func (c *connection) handleMessage(ctx context.Context, message []byte) error {
 		if err != nil || payload.RequestID == "" || payload.Method == "" || len(payload.Arguments) == 0 {
 			return errors.New("invalid relay request")
 		}
-		c.startRequest(ctx, payload.RequestID, payload.Method, payload.Arguments, nil)
-		return nil
-	case relay.MessageTypeRecoveryUnlock:
-		payload, err := relay.DecodePayload[relay.RecoveryUnlockPayload](envelope)
-		if err != nil {
-			return errors.New("invalid recovery request")
-		}
-		c.startRequest(ctx, envelope.MessageID, "device.unlock", nil, &payload)
+		c.startRequest(ctx, payload.RequestID, payload.Method, payload.Arguments)
 		return nil
 	case relay.MessageTypeCancellation:
 		payload, err := relay.DecodePayload[relay.CancellationPayload](envelope)
@@ -429,7 +422,7 @@ func (c *connection) handleMessage(ctx context.Context, message []byte) error {
 	}
 }
 
-func (c *connection) startRequest(ctx context.Context, requestID, method string, arguments json.RawMessage, unlock *relay.RecoveryUnlockPayload) {
+func (c *connection) startRequest(ctx context.Context, requestID, method string, arguments json.RawMessage) {
 	requestCtx, cancel := context.WithCancel(ctx)
 	if !c.requests.Add(requestID, cancel) {
 		cancel()
@@ -449,13 +442,7 @@ func (c *connection) startRequest(ctx context.Context, requestID, method string,
 			}
 			c.requestWG.Done()
 		}()
-		var result HandleResult
-		var err error
-		if unlock != nil {
-			result, err = c.client.adapter.HandleRecoveryUnlock(requestCtx, requestID, *unlock)
-		} else {
-			result, err = c.client.adapter.HandleRequest(requestCtx, requestID, method, arguments)
-		}
+		result, err := c.client.adapter.HandleRequest(requestCtx, requestID, method, arguments)
 		if err != nil {
 			code := failureCode(err, requestCtx)
 			_ = c.writeFailure(ctx, requestID, code)

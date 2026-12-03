@@ -3,7 +3,7 @@ import { handleHubRoute } from "./hub";
 import { handleHubAdmin } from "./hub-admin";
 import { handleControlRoute, matchControlRoute } from "./control";
 import { enrollDevice, getDevice, listDevices, writeAudit, type EnrollmentInput } from "./db";
-import { browserIdentity, errorResponse, jsonResponse, readBoundedJSON, rejectCrossOrigin, requireStateChangingRequest } from "./http";
+import { errorResponse, jsonResponse, readBoundedJSON, rejectCrossOrigin, requireStateChangingRequest } from "./http";
 import { decodeBase64URL } from "./shared/base64";
 import type { PublicKeyJWK } from "./shared/wire";
 
@@ -44,28 +44,15 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return errorResponse("unauthorized", 401);
     }
     if (url.pathname === "/api/hubs" || url.pathname.startsWith("/api/hubs/")) return handleHubAdmin(request,env,access);
-    const browser = browserIdentity(request);
     const controlRoute = matchControlRoute(request, url);
     if (controlRoute !== null) {
       return handleControlRoute(request, env, access, controlRoute);
     }
     if (request.method === "GET" && url.pathname === "/api/devices") {
-      const headers = new Headers();
-      if (browser.setCookie !== null) {
-        headers.append("set-cookie", browser.setCookie);
-      }
-      return jsonResponse({ devices: await listDevices(env.DB) }, 200, headers);
+      return jsonResponse({ devices: await listDevices(env.DB) });
     }
     if (request.method === "GET" && url.pathname === "/api/session") {
-      const headers = new Headers();
-      if (browser.setCookie !== null) {
-        headers.append("set-cookie", browser.setCookie);
-      }
-      return jsonResponse(
-        { access_subject: access.subject, browser_id: browser.id },
-        200,
-        headers,
-      );
+      return jsonResponse({ access_subject: access.subject });
     }
     return errorResponse("not found", 404);
   }

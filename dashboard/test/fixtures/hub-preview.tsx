@@ -17,12 +17,12 @@ const api:HubService={
   revoke:async(device,id)=>{links.set(id,(links.get(id)??[]).map(row=>row.device_id===device?{...row,authorized:false,granted:false}:row));},
 };
 function Preview(){
-  const [devices,setDevices]=useState<DeviceView[]>([
-    {device_id:"mac",name:"Mac Beta",platform:"darwin",generation:1,state:"online",uiState:"unlocked"} as DeviceView,
-    {device_id:"windows",name:"Windows CTPS",platform:"windows",generation:1,state:"online",uiState:"locked"} as DeviceView,
+  const [devices]=useState<DeviceView[]>([
+    {device_id:"mac",name:"Mac Beta",platform:"darwin",generation:1,state:"online",uiState:"online"} as DeviceView,
+    {device_id:"windows",name:"Windows CTPS",platform:"windows",generation:1,state:"online",uiState:"online"} as DeviceView,
     {device_id:"wsl",name:"Debian WSL",platform:"linux",generation:1,state:"offline",uiState:"offline"} as DeviceView,
   ]);
   const [notice,setNotice]=useState("");
-  return <main className="fleet-main"><p className="eyebrow">Local UI fixture · no real device operations</p><h1>Hub management</h1>{notice&&<p role="status">{notice}</p>}<HubManager devices={devices} api={api} onNotice={setNotice} onUnlock={device=>setDevices(current=>current.map(d=>d.device_id===device.device_id?{...d,uiState:"unlocked"}:d))}/></main>;
+  return <main className="fleet-main"><p className="eyebrow">Local UI fixture · no real device operations</p><h1>Hub management</h1>{notice&&<p role="status">{notice}</p>}<HubManager devices={devices} api={api} onNotice={setNotice}/></main>;
 }
 createRoot(document.getElementById("root")!).render(<Preview/>);

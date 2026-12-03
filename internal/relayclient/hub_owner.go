@@ -35,9 +35,9 @@ func (a *Adapter) handleHubOwner(ctx context.Context, method string, call verifi
 		return HandleResult{}, ErrRequestInvalid
 	}
 	if input.Expires == 0 {
-		input.Expires = int64(relay.MaxGrantLifetime / time.Second)
+		input.Expires = int64(relay.MaxHubGrantLifetime / time.Second)
 	}
-	if input.Expires < 60 || input.Expires > int64(relay.MaxGrantLifetime/time.Second) {
+	if input.Expires < 60 || input.Expires > int64(relay.MaxHubGrantLifetime/time.Second) {
 		return HandleResult{}, ErrRequestInvalid
 	}
 	keyID := ""
@@ -101,8 +101,11 @@ func (a *Adapter) handleHubOwner(ctx context.Context, method string, call verifi
 			if err != nil {
 				return err
 			}
+			entry.ExpiresAt = expires.Unix()
 			output["grant"] = grant
 			output["expires_at"] = expires.Unix()
+		} else {
+			entry.ExpiresAt = 0
 		}
 		if err := saveHubApprovals(fresh.config.StateDir, approvals); err != nil {
 			return err
@@ -115,6 +118,102 @@ func (a *Adapter) handleHubOwner(ctx context.Context, method string, call verifi
 		return HandleResult{}, errors.New("Hub owner action failed or unconfirmed")
 	}
 	a.appendAudit(call.config, actor, method, "succeeded")
+	return result, nil
+}
+
+// handleHubRenew extends an active, unexpired Hub delegation by 90 days on
+// successful Hub use. It keeps DelegationVersion unchanged so concurrent
+// in-flight Hub calls are not disrupted, while rejecting expired, revoked, or
+// superseded-generation grants.
+func (a *Adapter) handleHubRenew(ctx context.Context, raw json.RawMessage) (HandleResult, error) {
+	var input struct {
+		HubID string `json:"hub_id"`
+		Grant string `json:"grant"`
+	}
+	if len(raw) > 32*1024 || decodeStrictJSON(raw, &input) != nil || strings.TrimSpace(input.HubID) == "" || len(input.HubID) > 256 || len(input.Grant) == 0 || len(input.Grant) > 16*1024 {
+		return HandleResult{}, ErrRequestInvalid
+	}
+	cfg, _, _, err := a.loadCurrent()
+	if err != nil {
+		return HandleResult{}, ErrRequestUnauthorized
+	}
+	actor := actorHash("hub:"+input.HubID, "renew")
+	var result HandleResult
+	err = relay.WithHubStateLock(cfg.StateDir, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		freshCfg, freshValues, identity, err := a.loadCurrent()
+		if err != nil || freshCfg.StateDir != cfg.StateDir {
+			return ErrRequestUnauthorized
+		}
+		if disabled(filepath.Join(freshCfg.StateDir, "disabled")) {
+			return ErrExecutorDisabled
+		}
+		approvals, err := readHubApprovals(freshCfg.StateDir, freshCfg.UnifiedDashboard.DeviceID, false)
+		if err != nil {
+			return ErrRequestUnauthorized
+		}
+		index := -1
+		for i := range approvals.Hubs {
+			if approvals.Hubs[i].HubID == input.HubID {
+				index = i
+				break
+			}
+		}
+		if index < 0 || !approvals.Hubs[index].Enabled {
+			return ErrRequestUnauthorized
+		}
+		entry := &approvals.Hubs[index]
+		now := a.now()
+		if entry.ExpiresAt > 0 && entry.ExpiresAt <= now.Unix() {
+			return ErrRequestUnauthorized
+		}
+		keyID, err := relay.HubKeyID(entry.PublicKey)
+		if err != nil {
+			return ErrRequestUnauthorized
+		}
+		expected := relay.HubGrantExpectation{
+			DeviceID: freshCfg.UnifiedDashboard.DeviceID, HubID: entry.HubID, HubKeyID: keyID,
+			Generation: freshValues.Generation, DelegationVersion: entry.DelegationVersion, Now: now,
+		}
+		if _, err := relay.VerifyHubGrant(identity.PublicJWK(), input.Grant, expected); err != nil {
+			return ErrRequestUnauthorized
+		}
+		var nonce [24]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return err
+		}
+		expires := now.Add(relay.MaxHubGrantLifetime)
+		grant, err := relay.SignHubGrant(identity, relay.HubGrantClaims{
+			Version: relay.ProtocolVersion, DeviceID: freshCfg.UnifiedDashboard.DeviceID, HubID: entry.HubID,
+			HubKeyID: keyID, Generation: freshValues.Generation, DelegationVersion: entry.DelegationVersion,
+			IssuedAt: now.Unix(), ExpiresAt: expires.Unix(), JTI: hex.EncodeToString(nonce[:]),
+		})
+		if err != nil {
+			return err
+		}
+		entry.ExpiresAt = expires.Unix()
+		entry.LastUsedAt = now.Unix()
+		if err := saveHubApprovals(freshCfg.StateDir, approvals); err != nil {
+			return err
+		}
+		output := map[string]any{
+			"hub_id":             entry.HubID,
+			"device_id":          freshCfg.UnifiedDashboard.DeviceID,
+			"generation":         freshValues.Generation,
+			"delegation_version": entry.DelegationVersion,
+			"grant":              grant,
+			"expires_at":         expires.Unix(),
+		}
+		result.Payload, err = json.Marshal(output)
+		return err
+	})
+	if err != nil {
+		a.appendAudit(cfg, actor, "hub.renew", "failed")
+		return HandleResult{}, err
+	}
+	a.appendAudit(cfg, actor, "hub.renew", "succeeded")
 	return result, nil
 }
 

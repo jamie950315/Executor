@@ -21,7 +21,7 @@ export async function prepareHubOwner(db: D1Database, method: "hub.delegate"|"hu
   if (Object.keys(key).sort().join(",") !== "crv,kty,x,y" || key.kty !== "EC" || key.crv !== "P-256" || typeof key.x !== "string" || typeof key.y !== "string") throw new Error("invalid Hub key");
   await importJWK(key,"ES256");
   const keyID = await sha256Hex(JSON.stringify({ crv:key.crv,kty:key.kty,x:key.x,y:key.y }));
-  return { hub,method,keyID,input:method === "hub.delegate" ? { hub_id:id,public_key:key,expires_in_seconds:30*86400 } : { hub_id:id } };
+  return { hub,method,keyID,input:method === "hub.delegate" ? { hub_id:id,public_key:key,expires_in_seconds:90*86400 } : { hub_id:id } };
 }
 
 export async function finalizeHubOwner(request: Request, response: Response, env: Env, device: DeviceRecord, action: HubOwnerAction, requestID: string): Promise<Response> {
@@ -42,10 +42,10 @@ export async function finalizeHubOwner(request: Request, response: Response, env
       grant = result.grant; expires = result.expires_at * 1000;
       if (!(await validDelegation(device,action.hub.hub_id,{ device_id:device.device_id,device_generation:device.generation,delegation_version:version,expires_at:expires,grant },grant,Date.now(),action.keyID,result.expires_at))) return uncertain();
     }
-    const saved = await env.DB.prepare(`INSERT INTO hub_devices (hub_id,device_id,device_generation,delegation_version,expires_at,grant)
-      SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM hubs WHERE hub_id=? AND public_jwk=? AND token_hash=? AND (?=0 OR enabled=1))
+    const saved = await env.DB.prepare(`INSERT INTO hub_devices (hub_id,device_id,device_generation,delegation_version,expires_at,grant,last_used_at)
+      SELECT ?,?,?,?,?,?,NULL WHERE EXISTS (SELECT 1 FROM hubs WHERE hub_id=? AND public_jwk=? AND token_hash=? AND (?=0 OR enabled=1))
       AND EXISTS (SELECT 1 FROM devices WHERE device_id=? AND generation=?)
-      ON CONFLICT(hub_id,device_id) DO UPDATE SET device_generation=excluded.device_generation,delegation_version=excluded.delegation_version,expires_at=excluded.expires_at,grant=excluded.grant
+      ON CONFLICT(hub_id,device_id) DO UPDATE SET device_generation=excluded.device_generation,delegation_version=excluded.delegation_version,expires_at=excluded.expires_at,grant=excluded.grant,last_used_at=NULL
       WHERE excluded.device_generation>hub_devices.device_generation OR (excluded.device_generation=hub_devices.device_generation AND excluded.delegation_version>=hub_devices.delegation_version)`)
       .bind(action.hub.hub_id,device.device_id,device.generation,version,expires,grant,action.hub.hub_id,action.hub.public_jwk,action.hub.token_hash,enabled?1:0,device.device_id,device.generation).run();
     if (saved.meta.changes !== 1) return uncertain();

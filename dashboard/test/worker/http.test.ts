@@ -233,42 +233,23 @@ describe("dashboard HTTP control plane", () => {
         }),
       ],
     });
-    expect(response.headers.get("set-cookie")).toMatch(
-      /^__Host-executor-browser=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict$/,
-    );
+    expect(response.headers.get("set-cookie")).toBeNull();
   });
 
-  it("returns only the Access subject and browser identity from the no-store session endpoint", async () => {
+  it("returns only the Access subject from the no-store session endpoint without setting cookies", async () => {
     const first = await SELF.fetch(`${dashboardOrigin}/api/session`, {
       headers: { "cf-access-jwt-assertion": await accessToken() },
     });
 
     expect(first.status).toBe(200);
     expect(first.headers.get("cache-control")).toBe("no-store");
-    const cookie = first.headers.get("set-cookie");
-    expect(cookie).toMatch(
-      /^__Host-executor-browser=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict$/,
-    );
-    const browserID = cookie?.match(/^__Host-executor-browser=([^;]+)/u)?.[1];
-    expect(browserID).toBeTruthy();
-    await expect(first.json()).resolves.toEqual({
+    expect(first.headers.get("set-cookie")).toBeNull();
+    const body = await first.text();
+    expect(JSON.parse(body)).toEqual({
       access_subject: "access-user-1",
-      browser_id: browserID,
     });
-
-    const second = await SELF.fetch(`${dashboardOrigin}/api/session`, {
-      headers: {
-        "cf-access-jwt-assertion": await accessToken(),
-        cookie: `__Host-executor-browser=${browserID}`,
-      },
-    });
-    expect(second.headers.get("set-cookie")).toBeNull();
-    const secondBody = await second.text();
-    expect(JSON.parse(secondBody)).toEqual({
-      access_subject: "access-user-1",
-      browser_id: browserID,
-    });
-    expect(secondBody).not.toContain("email");
+    expect(body).not.toContain("email");
+    expect(body).not.toContain("browser_id");
   });
 
   it("adds production security headers to Static Assets without intercepting API routes", async () => {

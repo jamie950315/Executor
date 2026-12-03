@@ -4,7 +4,7 @@ import { hubService, parseHubRegistration, type HubLink, type HubRecord, type Hu
 
 type Pending = {kind:"register";input:HubRegistration} | {kind:"disable";hubID:string} | {kind:"delegate";hubID:string;deviceID:string;generation:number} | {kind:"revoke";hubID:string;deviceID:string;generation:number};
 
-export function HubManager({devices,onUnlock,onNotice,api=hubService}:{devices:DeviceView[];onUnlock:(device:DeviceView)=>void;onNotice:(message:string)=>void;api?:HubService}){
+export function HubManager({devices,onNotice,api=hubService}:{devices:DeviceView[];onNotice:(message:string)=>void;api?:HubService}){
   const [hubs,setHubs]=useState<HubRecord[]>([]),[selected,setSelected]=useState("");
   const [links,setLinks]=useState<HubLink[]>([]),[linksReady,setLinksReady]=useState(false),[ready,setReady]=useState(false);
   const [draft,setDraft]=useState(""),[pending,setPending]=useState<Pending|null>(null);
@@ -33,7 +33,7 @@ export function HubManager({devices,onUnlock,onNotice,api=hubService}:{devices:D
     if(!targetHub)return false;
     if(pending.kind==="disable")return targetHub.enabled;
     const device=devices.find(d=>d.device_id===pending.deviceID);
-    return linksReady && device?.generation===pending.generation && device.state==="online" && device.uiState==="unlocked" && (pending.kind==="revoke"||targetHub.enabled);
+    return linksReady && device?.generation===pending.generation && device.state==="online" && device.uiState!=="killed" && (pending.kind==="revoke"||targetHub.enabled);
   };
   const execute=async()=>{
     if(inFlight.current||!validPending()||pending===null)return;
@@ -58,12 +58,14 @@ export function HubManager({devices,onUnlock,onNotice,api=hubService}:{devices:D
     <div className="hub-columns"><section><h3>Register public identity</h3><p>Paste public registration JSON: hub_id, public_key and token_hash. Never paste a password, private key or bearer token.</p><label htmlFor="hub-registration">Public registration JSON</label><textarea id="hub-registration" rows={7} value={draft} disabled={busy||pending!==null} onChange={e=>setDraft(e.target.value)} spellCheck={false}/><button disabled={busy||pending!==null||draft.trim()===""} onClick={()=>{try{review({kind:"register",input:parseHubRegistration(draft)});setError(null);}catch{setError("Only public P-256 registration data and a token hash are accepted. Nothing was sent.");}}}>Review registration</button></section>
     <section><h3>Device delegation</h3><label htmlFor="hub-selection">Select Hub</label><select id="hub-selection" value={selected} disabled={!ready||busy||pending!==null} onChange={e=>setSelected(e.target.value)}><option value="">Select a registered Hub</option>{hubs.map(h=><option key={h.hub_id} value={h.hub_id}>{h.hub_id}{h.enabled?"":" — disabled"}</option>)}</select>
     {hub&&<p><span className="state-chip">{hub.enabled?"Enabled":"Disabled"}</span> <button disabled={!hub.enabled||busy||pending!==null} onClick={()=>review({kind:"disable",hubID:hub.hub_id})}>Disable Hub</button></p>}
-    <p>Only unlocked, online devices can change delegation. Disabling a Hub stops its gateway access; it does not delete devices.</p>
+    <p>Online devices can change delegation directly under Cloudflare Access. Delegations last 90 days sliding on use; idle delegations lock automatically and can be re-enabled in one click.</p>
     <ul className="hub-device-list">{devices.map(device=>{
       const link=links.find(item=>item.device_id===device.device_id);
-      const usable=ready&&linksReady&&device.state==="online"&&device.uiState==="unlocked"&&!busy&&pending===null&&hub!==undefined;
-      return <li key={device.device_id}><div><strong>{device.name}</strong><span>{device.uiState} · {linksReady?(link?.authorized?"Authorized":"Not authorized"):"Status pending"}</span></div><div className="button-row">{device.uiState==="locked"&&<button disabled={busy||pending!==null} onClick={()=>onUnlock(device)}>Unlock {device.name} for Hub</button>}<button disabled={!usable||!hub?.enabled} onClick={()=>review({kind:"delegate",hubID:selected,deviceID:device.device_id,generation:device.generation})}>Authorize {device.name}</button><button disabled={!usable||!link?.granted} onClick={()=>review({kind:"revoke",hubID:selected,deviceID:device.device_id,generation:device.generation})}>Revoke {device.name}</button></div></li>;
+      const expired=Boolean(link && (link.expired ?? (link.granted && !link.authorized && link.expires_at>0 && link.expires_at<=Date.now())));
+      const linkLabel=linksReady?(link?.authorized?"Authorized":expired?"Locked (expired)":"Not authorized"):"Status pending";
+      const usable=ready&&linksReady&&device.state==="online"&&device.uiState!=="killed"&&!busy&&pending===null&&hub!==undefined;
+      return <li key={device.device_id}><div><strong>{device.name}</strong><span>{device.uiState} · {linkLabel}</span></div><div className="button-row"><button disabled={!usable||!hub?.enabled} onClick={()=>review({kind:"delegate",hubID:selected,deviceID:device.device_id,generation:device.generation})}>{expired?`Re-enable ${device.name}`:`Authorize ${device.name}`}</button><button disabled={!usable||!link?.granted} onClick={()=>review({kind:"revoke",hubID:selected,deviceID:device.device_id,generation:device.generation})}>Revoke {device.name}</button></div></li>;
     })}</ul>{devices.length===0&&<p>No enrolled devices yet.</p>}</section></div>
-    {pending&&<section className="hub-confirm" aria-labelledby="hub-confirm-title" onKeyDown={e=>{if(e.key==="Escape"&&!busy)setPending(null);}}><h3 id="hub-confirm-title">{confirmation}</h3><p>{pending.kind==="delegate"?`Authorize ${pending.hubID} to use the existing full-control capabilities of device ${pending.deviceID}?`:pending.kind==="revoke"?`Revoke ${pending.hubID} on device ${pending.deviceID}?`:pending.kind==="disable"?`Disable gateway access for ${pending.hubID}?`:`Register public identity ${pending.input.hub_id}? Device access still requires separate authorization.`}</p><div className="button-row"><button disabled={busy} onClick={()=>setPending(null)}>Cancel</button><button ref={confirm} className="primary-button" disabled={!validPending()} onClick={()=>void execute()}>{busy?"Applying…":confirmation}</button></div>{!busy&&!validPending()&&<p>State changed or is unavailable. Cancel, then refresh or unlock the device before continuing.</p>}</section>}
+    {pending&&<section className="hub-confirm" aria-labelledby="hub-confirm-title" onKeyDown={e=>{if(e.key==="Escape"&&!busy)setPending(null);}}><h3 id="hub-confirm-title">{confirmation}</h3><p>{pending.kind==="delegate"?`Authorize ${pending.hubID} to use the existing full-control capabilities of device ${pending.deviceID}?`:pending.kind==="revoke"?`Revoke ${pending.hubID} on device ${pending.deviceID}?`:pending.kind==="disable"?`Disable gateway access for ${pending.hubID}?`:`Register public identity ${pending.input.hub_id}? Device access still requires separate authorization.`}</p><div className="button-row"><button disabled={busy} onClick={()=>setPending(null)}>Cancel</button><button ref={confirm} className="primary-button" disabled={!validPending()} onClick={()=>void execute()}>{busy?"Applying…":confirmation}</button></div>{!busy&&!validPending()&&<p>State changed or is unavailable. Cancel, then refresh before continuing.</p>}</section>}
   </section>;
 }

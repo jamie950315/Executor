@@ -8,6 +8,8 @@ import { makeEnvelope } from "./shared/wire";
 import { DeviceExecutionError, parseCallResponse } from "./shared/relay-reader";
 
 interface HubLink { device_id: string; device_generation: number; delegation_version: number; expires_at: number; grant: string }
+const HUB_GRANT_MAX_SECONDS = 90 * 86400;
+const HUB_GRANT_RENEW_THRESHOLD_MS = 89 * 86400 * 1000;
 const methods = new Set(["filesystem_read", "filesystem_write", "terminal", "terminal_output", "terminal_sessions", "device_status", "device_permissions", "desktop_observe", "desktop_control"]);
 
 // This authenticates the machine transport, not authority to operate a device.
@@ -80,8 +82,57 @@ export async function handleHubRoute(request: Request, env: Env): Promise<Respon
         : jsonResponse({error:"Hub relay response unconfirmed",outcome:"unconfirmed",request_id:requestID},502);
     }
   }
+  if (response.status === 200) {
+    await recordHubUseAndRenew(env, device, hubID, link, now);
+  }
   await writeAudit(env.DB, deviceID, "hub:" + hubID, body.method as string, response.status === 200 ? "forwarded" : response.status === 422 ? "device_reported_failure" : "unconfirmed", now);
   return response;
+}
+
+async function recordHubUseAndRenew(env: Env, device: DeviceRecord, hubID: string, link: HubLink, now: number): Promise<void> {
+  try {
+    if (link.expires_at - now < HUB_GRANT_RENEW_THRESHOLD_MS) {
+      const renewID = crypto.randomUUID();
+      const renewEnvelope = makeEnvelope("request", crypto.randomUUID(), {
+        request_id: renewID,
+        method: "hub.renew",
+        arguments: { hub_id: hubID, grant: link.grant },
+      });
+      const relayed = await env.DEVICE_RELAY.getByName(device.device_id).relayStream(renewEnvelope);
+      if (relayed.ok) {
+        const renewHTTP = await relayHTTPResponse(relayed.stream, renewID);
+        if (renewHTTP.ok) {
+          const parsed = await parseCallResponse(renewHTTP, { maximumBytes: 65536, maximumLineBytes: 65536 });
+          if (parsed.requestID === renewID && parsed.result !== null && typeof parsed.result === "object" && !Array.isArray(parsed.result)) {
+            const res = parsed.result as Record<string, unknown>;
+            if (
+              res.hub_id === hubID &&
+              res.device_id === device.device_id &&
+              res.generation === device.generation &&
+              res.delegation_version === link.delegation_version &&
+              typeof res.grant === "string" && res.grant.length <= 16384 &&
+              typeof res.expires_at === "number" && Number.isSafeInteger(res.expires_at)
+            ) {
+              const newExpiresMs = res.expires_at * 1000;
+              if (newExpiresMs > link.expires_at && await validDelegation(device, hubID, link, res.grant, now, undefined, res.expires_at)) {
+                await env.DB.prepare(
+                  `UPDATE hub_devices SET grant=?, expires_at=?, last_used_at=?
+                   WHERE hub_id=? AND device_id=? AND device_generation=? AND delegation_version=? AND length(grant)>0 AND expires_at<?`,
+                ).bind(res.grant, newExpiresMs, now, hubID, device.device_id, device.generation, link.delegation_version, newExpiresMs).run();
+                return;
+              }
+            }
+          }
+        }
+      }
+    }
+    await env.DB.prepare(
+      `UPDATE hub_devices SET last_used_at=?
+       WHERE hub_id=? AND device_id=? AND device_generation=? AND delegation_version=? AND length(grant)>0`,
+    ).bind(now, hubID, device.device_id, device.generation, link.delegation_version).run();
+  } catch {
+    // Non-fatal: the tool call already succeeded. Next call will retry renewal.
+  }
 }
 
 export async function validDelegation(device: DeviceRecord, hubID: string, link: HubLink, token: string, now: number, expectedKeyID?: string, expectedExpiry?: number): Promise<boolean> {
@@ -96,7 +147,7 @@ export async function validDelegation(device: DeviceRecord, hubID: string, link:
       (expectedKeyID === undefined || claims.hub_key_id === expectedKeyID) && (expectedExpiry === undefined || claims.expires_at === expectedExpiry) &&
       typeof claims.hub_key_id === "string" && /^[0-9a-f]{64}$/.test(claims.hub_key_id) && text(claims.jti, 256) &&
       typeof issued === "number" && typeof expires === "number" && Number.isSafeInteger(issued) && Number.isSafeInteger(expires) &&
-      issued > 0 && expires > issued && expires - issued <= 30 * 86400 && issued <= Math.floor(now / 1000) + 120 && expires > Math.floor(now / 1000);
+      issued > 0 && expires > issued && expires - issued <= HUB_GRANT_MAX_SECONDS && issued <= Math.floor(now / 1000) + 120 && expires > Math.floor(now / 1000);
   } catch { return false; }
 }
 
